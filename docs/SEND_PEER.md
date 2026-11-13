@@ -162,6 +162,16 @@ ff artifacts range-v01-r2
 
 ## 常见错误
 
+### `peer Codex runtime is still starting; handoff was not archived`
+
+发送前最多等待 45 秒，检查当前 peer Codex 进程的启动状态。兼容旧版写入
+rollout 的行为，以及新版只更新同一会话的 `shell_snapshots` 或
+`tui-thread-reference-capabilities` 启动标记的行为；旧进程遗留的标记不算就绪。
+检查失败时 handoff 仍保留在 inbox，不会归档或发送。
+
+先用 `ff r` 确认 peer 已正常进入会话、没有停在登录或错误页面，再重试原来的
+`ff send-peer PAIR`。不要为绕过检查而手动更新标记或 handoff 的时间戳。
+
 ### `protected runtime is not running`
 
 启动或重新接入对应角色：

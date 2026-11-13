@@ -186,6 +186,12 @@ agents-owl sessions --json
 ```
 
 交互终端中会显示编号列表并询问 action；pipe 或脚本环境只输出列表。
+`ff i` / `ff r` 等会话列表会将所有 `running` 条目整行加粗显示为绿色，
+所有 `running` 条目稳定置顶，其余会话沉在下面；两组内部保留原有顺序，
+编号从 1 连续排列。选择使用本次显示的同一份排序，编号不是固定会话 ID。
+重定向或管道输出不含颜色控制字符；设置
+`NO_COLOR=1` 或 `TERM=dumb` 可关闭高亮。`running` 表示 runtime 可连接，
+不代表 agent 此刻一定正在执行任务。
 
 索引存储 `active/completed/archived/missing`。显示层把 active 细分为：
 
@@ -217,11 +223,22 @@ agents-owl session finish SESSION --outcome '完成 E-021；测试通过'
 
 ## Rename 与 archive
 
+以下归档命令只适用于列表中 `kind=topic` 的索引会话。先在原生客户端用
+`/exit` 或 `/quit` 正常退出（不是 `Ctrl+\\` detach），再归档：
+
 ```bash
 agents-owl session rename SESSION '新名称'
 agents-owl session archive SESSION
 agents-owl session unarchive SESSION
 ```
+
+`ff session archive` 不带 SESSION 时可编号选择。归档后默认列表隐藏，
+`ff sessions --all` 可查看，`ff session unarchive SESSION` 可恢复；归档不是
+永久删除。SESSION 是会话 ID、唯一 ID 前缀或唯一原生名称，不是列表编号。
+
+固定 pair（`kind=pair`）目前没有隐藏/归档命令，不能用上述命令归档 pair 名。
+`ff archive-worker PAIR` / `ff archive-peer PAIR` 只归档交接 Markdown，
+不会隐藏会话。不要为了整理列表删除 provider 历史或运行中的 socket。
 
 - Codex rename/archive/unarchive 调用 app-server，然后更新索引。
 - Claude rename 会向仍在运行的保护 runtime 发送 `/rename`；进程未运行时，

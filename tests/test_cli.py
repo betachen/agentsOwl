@@ -16,6 +16,7 @@ from agents_owl.cli import (
     command_sessions,
     command_session,
     codex_rollout_is_idle,
+    codex_runtime_ready,
     initialize_pair,
     initialized_pairs,
     latest_artifacts,
@@ -543,6 +544,108 @@ class AgentsOwlTests(unittest.TestCase):
                     self.assertIn("Use the structure in:", prompt)
                     self.assertNotIn("not mandatory headings", prompt)
                     self.assertNotIn("focus", event)
+
+    def test_codex_runtime_ready_accepts_current_startup_markers(self) -> None:
+        codex_home = self.root / "codex-home"
+        native_id = "test-thread"
+        started_ns = Path(f"/proc/{os.getpid()}").stat().st_ctime_ns
+        rollout = codex_home / "sessions" / "2026" / f"rollout-{native_id}.jsonl"
+        rollout.parent.mkdir(parents=True)
+        rollout.write_text("old rollout\n", encoding="utf-8")
+        os.utime(rollout, ns=(started_ns - 1, started_ns - 1))
+        for relative in (
+            f"sessions/2026/rollout-{native_id}.jsonl",
+            f"tui-thread-reference-capabilities/{native_id}",
+            f"shell_snapshots/{native_id}.sh",
+            f"shell_snapshots/{native_id}.1793601915319292957.sh",
+        ):
+            with self.subTest(marker=relative), patch.dict(os.environ, {
+                "CODEX_HOME": str(codex_home),
+            }), patch("agents_owl.cli._runtime_codex_pid", return_value=os.getpid()):
+                marker = codex_home / relative
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text("startup state\n", encoding="utf-8")
+                os.utime(marker, ns=(started_ns, started_ns))
+                self.assertTrue(codex_runtime_ready("runtime.sock", native_id))
+                os.utime(marker, ns=(started_ns - 1, started_ns - 1))
+                self.assertFalse(codex_runtime_ready("runtime.sock", native_id))
+
+    def test_codex_runtime_ready_rejects_unrelated_and_temporary_markers(self) -> None:
+        codex_home = self.root / "codex-home"
+        started_ns = Path(f"/proc/{os.getpid()}").stat().st_ctime_ns
+        for relative in (
+            "shell_snapshots/other-thread.sh",
+            "shell_snapshots/test-thread-extra.123.sh",
+            "shell_snapshots/test-thread.tmp-123",
+            "tui-thread-reference-capabilities/other-thread",
+            "sessions/rollout-other-thread.jsonl",
+        ):
+            marker = codex_home / relative
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("unrelated\n", encoding="utf-8")
+            os.utime(marker, ns=(started_ns, started_ns))
+        (codex_home / "tui-thread-reference-capabilities" / "test-thread").mkdir()
+        with patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}), patch(
+            "agents_owl.cli._runtime_codex_pid", return_value=os.getpid(),
+        ):
+            self.assertFalse(codex_runtime_ready("runtime.sock", "test-thread"))
+
+    def test_codex_runtime_ready_requires_live_process(self) -> None:
+        for pid in (None, 999999999):
+            with self.subTest(pid=pid), patch(
+                "agents_owl.cli._runtime_codex_pid", return_value=pid,
+            ):
+                self.assertFalse(codex_runtime_ready("runtime.sock", "test-thread"))
+
+    def test_send_peer_not_ready_preserves_handoff(self) -> None:
+        root = initialize_pair(self.repo, self.state, "demo")
+        inbox = root / "inbox" / "worker-handoff.md"
+        inbox.write_text("current handoff\n", encoding="utf-8")
+        args = build_parser().parse_args([
+            "--repo", str(self.repo), "--state-home", str(self.state), "send-peer", "demo",
+        ])
+        with patch("agents_owl.cli.require_runtime_target"), patch(
+            "agents_owl.cli.pair_native_session_binding", return_value=("codex", "test-thread"),
+        ), patch("agents_owl.cli.wait_for_codex_runtime", return_value=False), patch(
+            "agents_owl.cli.queue_codex_prompt",
+        ) as queue, patch("agents_owl.cli.inject_prompt") as inject:
+            with self.assertRaisesRegex(SystemExit, "handoff was not archived"):
+                args.func(args)
+        self.assertEqual(inbox.read_text(encoding="utf-8"), "current handoff\n")
+        self.assertEqual(list((root / "artifacts").iterdir()), [])
+        queue.assert_not_called()
+        inject.assert_not_called()
+
+    def test_send_peer_accepts_new_codex_marker_without_rollout_write(self) -> None:
+        root = initialize_pair(self.repo, self.state, "demo")
+        inbox = root / "inbox" / "worker-handoff.md"
+        inbox.write_text("current handoff\n", encoding="utf-8")
+        codex_home = self.root / "codex-home"
+        marker = codex_home / "tui-thread-reference-capabilities" / "test-thread"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("startup state\n", encoding="utf-8")
+        started_ns = Path(f"/proc/{os.getpid()}").stat().st_ctime_ns
+        os.utime(marker, ns=(started_ns, started_ns))
+        args = build_parser().parse_args([
+            "--repo", str(self.repo), "--state-home", str(self.state), "send-peer", "demo",
+        ])
+        with patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}), patch(
+            "agents_owl.cli.require_runtime_target",
+        ), patch(
+            "agents_owl.cli.pair_native_session_binding", return_value=("codex", "test-thread"),
+        ), patch("agents_owl.cli.runtime_state", return_value="running"), patch(
+            "agents_owl.cli._runtime_codex_pid", return_value=os.getpid(),
+        ), patch("agents_owl.cli.queue_codex_prompt", return_value=True) as queue, patch(
+            "agents_owl.cli.inject_prompt",
+        ) as inject:
+            args.func(args)
+        self.assertFalse(inbox.exists())
+        artifacts = latest_artifacts(root, "worker-handoff")
+        self.assertEqual(len(artifacts), 1)
+        self.assertEqual(artifacts[0].read_text(encoding="utf-8"), "current handoff\n")
+        queue.assert_called_once()
+        self.assertEqual(queue.call_args.args[0], "test-thread")
+        inject.assert_not_called()
 
     def test_reverse_pair_sends_to_claude_peer_without_codex_transport(self) -> None:
         root = initialize_pair(self.repo, self.state, "reverse", worker_provider="codex")

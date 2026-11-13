@@ -523,12 +523,30 @@ def codex_runtime_ready(runtime_socket: str, native_session_id: str) -> bool:
     except OSError:
         return False
     codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
-    sessions = codex_home / "sessions"
-    try:
-        paths = list(sessions.rglob(f"*{native_session_id}.jsonl"))
-        return any(path.stat().st_mtime_ns >= started_ns for path in paths)
-    except OSError:
-        return False
+    # Recent Codex versions can resume without rewriting the rollout. Accept
+    # their per-thread startup markers too, but never markers from a previous
+    # process or another thread. Snapshots may be ID.sh or ID.<timestamp>.sh.
+    candidates = (
+        lambda: (codex_home / "sessions").rglob(f"*{native_session_id}.jsonl"),
+        lambda: iter([
+            codex_home / "tui-thread-reference-capabilities" / native_session_id,
+            codex_home / "shell_snapshots" / f"{native_session_id}.sh",
+        ]),
+        lambda: (codex_home / "shell_snapshots").glob(f"{native_session_id}.*.sh"),
+    )
+    for paths in candidates:
+        try:
+            for path in paths():
+                try:
+                    if path.is_file() and path.stat().st_mtime_ns >= started_ns:
+                        return True
+                except OSError:
+                    # A marker can disappear while Codex refreshes startup state.
+                    continue
+        except OSError:
+            # One unavailable source must not mask another valid startup marker.
+            continue
+    return False
 
 
 def wait_for_codex_runtime(runtime_socket: str, native_session_id: str, timeout: float = 45.0) -> bool:
@@ -1174,47 +1192,65 @@ def record_value(record: SessionRecord) -> dict[str, Any]:
     return value
 
 
-def print_session_table(records: list[SessionRecord]) -> None:
+def print_session_row(row: str, state: str) -> None:
+    """Highlight live runtimes only on color-capable terminal output."""
+
+    if (
+        state == "running"
+        and sys.stdout.isatty()
+        and os.environ.get("TERM") != "dumb"
+        and not os.environ.get("NO_COLOR")
+    ):
+        print(f"\033[1;32m{row}\033[0m")
+    else:
+        print(row)
+
+
+def print_session_table(records: list[SessionRecord]) -> list[SessionRecord]:
     if not records:
         print("no managed sessions")
-        return
+        return []
+    rows = [(record, runtime_lifecycle(record)) for record in records]
+    rows.sort(key=lambda row: row[1] != "running")
     print(f"{'#':>3}  {'state':<10} {'provider':<7} {'role':<6} {'topic':<28} name")
-    for index, record in enumerate(records, 1):
+    for index, (record, state) in enumerate(rows, 1):
         topic = record.topic if len(record.topic) <= 28 else f"{record.topic[:27]}…"
-        print(
-            f"{index:>3}  {runtime_lifecycle(record):<10} {record.provider:<7} "
-            f"{record.role:<6} {topic:<28} {record.native_name}"
+        print_session_row(
+            f"{index:>3}  {state:<10} {record.provider:<7} "
+            f"{record.role:<6} {topic:<28} {record.native_name}",
+            state,
         )
+    return [record for record, _ in rows]
 
 
 def print_openable_session_table(
     records: list[SessionRecord], pair_records: list[PairRuntimeRecord]
-) -> None:
+) -> list[SessionRecord | PairRuntimeRecord]:
     if not records and not pair_records:
         print("no sessions")
-        return
+        return []
+    # Snapshot states once: the displayed numbering must remain valid even if
+    # a runtime exits while the user is choosing. Python's sort is stable.
+    rows = [(record, runtime_lifecycle(record)) for record in records]
+    rows.extend((record, record.state) for record in pair_records)
+    rows.sort(key=lambda row: row[1] != "running")
     print(f"{'#':>3}  {'state':<10} {'kind':<7} {'provider':<7} {'role':<6} {'topic/pair':<28} name")
-    index = 1
-    for record in records:
-        topic = record.topic if len(record.topic) <= 28 else f"{record.topic[:27]}…"
-        print(
-            f"{index:>3}  {runtime_lifecycle(record):<10} {'topic':<7} {record.provider:<7} "
-            f"{record.role:<6} {topic:<28} {record.native_name}"
+    for index, (record, state) in enumerate(rows, 1):
+        is_pair = isinstance(record, PairRuntimeRecord)
+        name = record.pair if is_pair else record.topic
+        name = name if len(name) <= 28 else f"{name[:27]}…"
+        kind = "pair" if is_pair else "topic"
+        print_session_row(
+            f"{index:>3}  {state:<10} {kind:<7} {record.provider:<7} "
+            f"{record.role:<6} {name:<28} {record.native_name}",
+            state,
         )
-        index += 1
-    for record in pair_records:
-        pair = record.pair if len(record.pair) <= 28 else f"{record.pair[:27]}…"
-        print(
-            f"{index:>3}  {record.state:<10} {'pair':<7} {record.provider:<7} "
-            f"{record.role:<6} {pair:<28} {record.native_name}"
-        )
-        index += 1
+    return [record for record, _ in rows]
 
 
 def choose_openable_session(
-    records: list[SessionRecord], pair_records: list[PairRuntimeRecord]
+    choices: list[SessionRecord | PairRuntimeRecord],
 ) -> SessionRecord | PairRuntimeRecord:
-    choices: list[SessionRecord | PairRuntimeRecord] = [*records, *pair_records]
     if not choices:
         raise SessionManagerError("no matching sessions")
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -1239,7 +1275,7 @@ def choose_record(
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise SessionManagerError("a session selector is required outside an interactive terminal")
     if show_table:
-        print_session_table(records)
+        records = print_session_table(records)
     choice = input(f"{prompt} [1-{len(records)}, q]: ").strip()
     if choice.lower() == "q":
         raise SystemExit(0)
@@ -1286,12 +1322,12 @@ def command_sessions(args: argparse.Namespace) -> None:
         provider=args.provider,
         role=args.role,
     )
-    print_openable_session_table(records, fixed_pairs)
+    choices = print_openable_session_table(records, fixed_pairs)
     if args.no_select or (not records and not fixed_pairs) or not (
         sys.stdin.isatty() and sys.stdout.isatty()
     ):
         return
-    selected = choose_openable_session(records, fixed_pairs)
+    selected = choose_openable_session(choices)
     if isinstance(selected, PairRuntimeRecord):
         if selected.state == "running":
             if selected.provider == "codex":
