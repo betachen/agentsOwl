@@ -751,22 +751,50 @@ def codex_rollout_is_idle(native_session_id: str) -> bool:
         return False
     if not paths:
         return False
-    last_turn_state: str | None = None
+    return _codex_turn_state(paths[-1])[0] == "idle"
+
+
+def _timestamp(value: object) -> float | None:
+    if not isinstance(value, str):
+        return None
     try:
-        with paths[-1].open(encoding="utf-8") as handle:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _codex_turn_state(path: Path) -> tuple[str | None, float | None]:
+    """Return the last turn state and time recorded in a rollout.
+
+    File modification time is not a substitute: merely resuming a conversation
+    appends metadata, which would make an abandoned one look recently used.
+    """
+
+    state: str | None = None
+    last_turn: float | None = None
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
             for line in handle:
-                record = json.loads(line)
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    # Possibly a line still being written: not provably idle.
+                    state = None
+                    continue
                 payload = record.get("payload") if isinstance(record, dict) else None
                 if not isinstance(payload, dict):
                     continue
                 event_type = payload.get("type")
                 if event_type == "task_started":
-                    last_turn_state = "active"
+                    state = "active"
                 elif event_type in {"task_complete", "turn_aborted"}:
-                    last_turn_state = "idle"
-    except (OSError, json.JSONDecodeError):
-        return False
-    return last_turn_state == "idle"
+                    state = "idle"
+                else:
+                    continue
+                last_turn = _timestamp(record.get("timestamp")) or last_turn
+    except OSError:
+        return None, None
+    return state, last_turn
 
 
 def _codex_rollout_info(path: Path, *, require_turn: bool = False) -> tuple[str | None, str | None]:
@@ -938,6 +966,222 @@ def recent_codex_context(native_session_id: str, turns: int = 4) -> str:
     return "\n".join(lines)
 
 
+@dataclass(frozen=True)
+class CodexConversation:
+    native_session_id: str
+    path: Path
+    last_turn: float
+    idle: bool
+
+
+def newer_codex_conversations(
+    path: Path, key: str, repo: Path, native_session_id: str
+) -> list[CodexConversation]:
+    """Find conversations used in this directory after the bound one, newest first.
+
+    Codex ``/clear``, ``/new`` and ``/resume`` switch a running TUI to another
+    native thread without telling AgentsOwl, and the rollout does not record
+    which TUI did it. These are therefore candidates, never proof.
+    """
+
+    bindings = read_json_object(path, "native session bindings") if path.is_file() else {}
+    binding = bindings.get(key)
+    known = [_timestamp(binding.get("created_at"))] if isinstance(binding, dict) else []
+    bound_rollouts = _codex_rollout_paths(native_session_id)
+    if bound_rollouts:
+        known.append(_codex_turn_state(bound_rollouts[-1])[1])
+    times = [value for value in known if value is not None]
+    if not times:
+        return []
+    baseline = max(times)
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    found: dict[str, CodexConversation] = {}
+    for rollout in (codex_home / "sessions").rglob("rollout-*.jsonl"):
+        try:
+            if rollout.stat().st_mtime < baseline:
+                continue
+            with rollout.open(encoding="utf-8") as handle:
+                first = json.loads(handle.readline())
+        except (OSError, ValueError):
+            continue
+        meta = first.get("payload") if isinstance(first, dict) else None
+        if not isinstance(meta, dict):
+            continue
+        native_id, cwd = meta.get("session_id"), meta.get("cwd")
+        if not isinstance(native_id, str) or not native_id or native_id == native_session_id:
+            continue
+        if not isinstance(cwd, str) or Path(cwd).expanduser().resolve() != repo.resolve():
+            continue
+        # Subagents and `codex exec` runs are never a TUI's main conversation.
+        if (
+            meta.get("id", native_id) != native_id
+            or meta.get("thread_source", "user") not in {"user", None}
+            or not isinstance(meta.get("source", ""), str)
+            or meta.get("source") == "exec"
+        ):
+            continue
+        state, last_turn = _codex_turn_state(rollout)
+        if last_turn is None or last_turn <= baseline:
+            continue
+        if native_session_owned_elsewhere(path, key, "codex", native_id):
+            continue
+        current = found.get(native_id)
+        if current is None or current.last_turn < last_turn:
+            found[native_id] = CodexConversation(native_id, rollout, last_turn, state == "idle")
+    return sorted(found.values(), key=lambda item: item.last_turn, reverse=True)
+
+
+def codex_can_replay(path: Path, key: str, repo: Path, native_session_id: str) -> bool:
+    """Return whether restarting the Codex TUI cannot interrupt a turn.
+
+    The TUI may have moved on from the bound conversation, so every newer
+    candidate has to be idle as well.
+    """
+
+    return codex_rollout_is_idle(native_session_id) and all(
+        item.idle for item in newer_codex_conversations(path, key, repo, native_session_id)
+    )
+
+
+def _codex_last_user_text(path: Path, limit: int = 60) -> str:
+    for line in reversed(_tail_jsonl_lines(path)):
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        payload = record.get("payload") if isinstance(record, dict) else None
+        if not isinstance(payload, dict) or payload.get("type") != "message" or payload.get("role") != "user":
+            continue
+        text = " ".join(_codex_message_text(payload).split())
+        if text and not text.startswith("<"):
+            return text if len(text) <= limit else f"{text[:limit]}…"
+    return ""
+
+
+def choose_codex_conversation(
+    path: Path, key: str, repo: Path, native_session_id: str
+) -> tuple[str, bool]:
+    """Ask which conversation to resume when the binding may be outdated.
+
+    Returns the native session id and whether the user confirmed it.
+    """
+
+    newer = newer_codex_conversations(path, key, repo, native_session_id)
+    if not newer:
+        return native_session_id, False
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(
+            f"warning: resuming bound Codex conversation {native_session_id}, but "
+            f"{newer[0].native_session_id} was used more recently in {repo}",
+            file=sys.stderr,
+        )
+        return native_session_id, False
+    rows: list[tuple[str, Path | None, float | None, str]] = [
+        (item.native_session_id, item.path, item.last_turn, "") for item in newer
+    ]
+    bound_rollouts = _codex_rollout_paths(native_session_id)
+    bound_path = bound_rollouts[-1] if bound_rollouts else None
+    rows.append((
+        native_session_id, bound_path,
+        _codex_turn_state(bound_path)[1] if bound_path else None, " (currently bound)",
+    ))
+    print("Newer Codex conversations exist here (/clear, /new and /resume inside Codex switch to another one):")
+    for index, (native_id, rollout, last_turn, note) in enumerate(rows, 1):
+        when = datetime.fromtimestamp(last_turn).strftime("%Y-%m-%d %H:%M") if last_turn else "unknown time"
+        print(f"{index:>3}  {when}  {native_id}{note}")
+        text = _codex_last_user_text(rollout) if rollout else ""
+        if text:
+            print(f"     last message: {text}")
+    choice = input(f"Resume [1-{len(rows)}, q; Enter=1 newest]: ").strip() or "1"
+    if choice.lower() == "q":
+        raise SystemExit(0)
+    try:
+        index = int(choice)
+    except ValueError as exc:
+        raise SessionManagerError(f"invalid selection: {choice}") from exc
+    if index < 1 or index > len(rows):
+        raise SessionManagerError(f"selection out of range: {index}")
+    return rows[index - 1][0], True
+
+
+def require_current_codex_binding(state_home: Path, pair: str, role: str, repo: Path, native_id: str) -> None:
+    """Refuse to queue a prompt into a conversation the TUI probably left."""
+
+    path = pair_root(state_home, pair) / "native-sessions.json"
+    newer = newer_codex_conversations(path, role, repo, native_id)
+    if newer:
+        raise SystemExit(
+            f"error: {pair} {role} is bound to Codex conversation {native_id}, but "
+            f"{newer[0].native_session_id} was used more recently (for example after /clear); "
+            f"nothing was sent or archived. Run `ff {'i' if role == 'worker' else 'r'}` and select "
+            "this pair to confirm the conversation, then retry"
+        )
+
+
+def _claude_last_turn(path: Path) -> float:
+    for line in reversed(_tail_jsonl_lines(path)):
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and record.get("type") in {"user", "assistant"}:
+            recorded = _timestamp(record.get("timestamp"))
+            if recorded is not None:
+                return recorded
+    return 0.0
+
+
+def _claude_cleared_from(path: Path) -> str | None:
+    """Return the session a Claude transcript replaced through ``/clear``."""
+
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for _, line in zip(range(50), handle):
+                if '"derived-from"' not in line:
+                    continue
+                record = json.loads(line)
+                if not isinstance(record, dict) or record.get("type") != "derived-from":
+                    continue
+                for source in record.get("sessions") or []:
+                    if isinstance(source, dict) and source.get("via") == "clear":
+                        native_id = source.get("id")
+                        return native_id if isinstance(native_id, str) else None
+    except (OSError, json.JSONDecodeError):
+        return None
+    return None
+
+
+def current_claude_session(path: Path, key: str, native_session_id: str) -> str:
+    """Follow Claude's recorded ``/clear`` lineage from a bound session.
+
+    Forks are separate conversations and are deliberately not followed.
+    """
+
+    config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+    origin = next((config_dir / "projects").glob(f"*/{native_session_id}.jsonl"), None)
+    if origin is None:
+        return native_session_id
+    children: dict[str, list[Path]] = {}
+    for transcript in origin.parent.glob("*.jsonl"):
+        parent = _claude_cleared_from(transcript)
+        if parent:
+            children.setdefault(parent, []).append(transcript)
+    pending, seen = [native_session_id], {native_session_id}
+    best, best_turn = native_session_id, _claude_last_turn(origin)
+    while pending:
+        for transcript in children.get(pending.pop(), []):
+            if transcript.stem in seen:
+                continue
+            seen.add(transcript.stem)
+            pending.append(transcript.stem)
+            last_turn = _claude_last_turn(transcript)
+            if last_turn > best_turn and not native_session_owned_elsewhere(
+                path, key, "claude", transcript.stem
+            ):
+                best, best_turn = transcript.stem, last_turn
+    return best
+
+
 def native_session_args(
     path: Path, key: str, repo: Path, native_name: str, agent_cmd: str, *, fresh: bool = False
 ) -> tuple[list[str], str | None, bool]:
@@ -969,12 +1213,17 @@ def native_session_args(
         native_id = value if isinstance(value, str) and value else None
     if native_id and native_session_owned_elsewhere(path, key, provider, native_id):
         native_id = None
+    confirmed = False
     if provider == "claude":
+        if native_id:
+            native_id = current_claude_session(path, key, native_id)
         resumed = native_id is not None and claude_transcript_exists(native_id)
         native_id = native_id or str(uuid.uuid4())
         extra = ["--resume", native_id] if resumed else ["--session-id", native_id, "--name", native_name]
     else:
         resumed = native_id is not None and codex_rollout_exists(native_id)
+        if resumed:
+            native_id, confirmed = choose_codex_conversation(path, key, repo, native_id)
         if not resumed:
             native_id = None
             baseline = stored.get("pending_rollout_ids") if isinstance(stored, dict) else None
@@ -1014,7 +1263,8 @@ def native_session_args(
             sessions.pop(key)
             _atomic_json_write(path, sessions)
     elif (
-        not isinstance(stored, dict)
+        confirmed
+        or not isinstance(stored, dict)
         or stored.get("native_session_id") != native_id
         or stored.get("provider") != provider
     ):
@@ -1072,6 +1322,8 @@ def command_send_peer(args: argparse.Namespace) -> None:
     require_runtime_target(target)
     binding = pair_native_session_binding(state_home, args.pair, "peer")
     codex_id = binding[1] if binding and binding[0] == "codex" else None
+    if codex_id:
+        require_current_codex_binding(state_home, args.pair, "peer", repo, codex_id)
     if codex_id and not wait_for_codex_runtime(target, codex_id):
         raise SystemExit("error: peer Codex runtime is still starting; handoff was not archived")
     handoff = root / "inbox" / "worker-handoff.md"
@@ -1121,6 +1373,10 @@ def command_send_back(args: argparse.Namespace) -> None:
     root, metadata = require_pair(repo, state_home, args.pair)
     target = args.target or str(pair_runtime_socket(state_home, repo, args.pair, "worker"))
     require_runtime_target(target)
+    binding = pair_native_session_binding(state_home, args.pair, "worker")
+    codex_id = binding[1] if binding and binding[0] == "codex" else None
+    if codex_id:
+        require_current_codex_binding(state_home, args.pair, "worker", repo, codex_id)
     artifact = archive_inbox(root, args.pair, "peer-response")
     prompt = template("revision-prompt.md").safe_substitute(
         pair=args.pair,
@@ -1130,8 +1386,6 @@ def command_send_back(args: argparse.Namespace) -> None:
         worker_template_path=str(template_path("worker-handoff.md")),
         policy_files=policy_text(repo, metadata),
     )
-    binding = pair_native_session_binding(state_home, args.pair, "worker")
-    codex_id = binding[1] if binding and binding[0] == "codex" else None
     if not codex_id or not queue_codex_prompt(codex_id, prompt):
         inject_prompt(target, prompt)
     append_event(root, args.pair, "send-back", artifact=str(artifact), target=target)
@@ -1332,9 +1586,10 @@ def command_sessions(args: argparse.Namespace) -> None:
         if selected.state == "running":
             if selected.provider == "codex":
                 native_id = pair_native_session_id(manager.state_home, selected.pair, selected.role)
-                if native_id and codex_rollout_is_idle(native_id) and replay_idle_codex_runtime(
-                    selected.runtime_socket
-                ):
+                bindings = pair_root(manager.state_home, selected.pair) / "native-sessions.json"
+                if native_id and codex_can_replay(
+                    bindings, selected.role, selected.repo, native_id
+                ) and replay_idle_codex_runtime(selected.runtime_socket):
                     print("replaying recent Codex transcript", flush=True)
                     command_session(
                         argparse.Namespace(
@@ -1394,9 +1649,11 @@ def command_sessions(args: argparse.Namespace) -> None:
         if not selected.runtime_socket:
             raise SessionManagerError("session has no protected runtime")
         if selected.provider == "codex":
-            if codex_rollout_is_idle(selected.native_session_id) and replay_idle_codex_runtime(
-                selected.runtime_socket
-            ):
+            # A topic is tied to one native session, so never restart a TUI
+            # that may have moved on to another one.
+            if codex_rollout_is_idle(selected.native_session_id) and not newer_codex_conversations(
+                manager.registry.path, selected.key, Path(selected.repo), selected.native_session_id
+            ) and replay_idle_codex_runtime(selected.runtime_socket):
                 print("replaying recent Codex transcript", flush=True)
                 manager.resume(selected)
                 return

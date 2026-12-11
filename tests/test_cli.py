@@ -20,6 +20,7 @@ from agents_owl.cli import (
     initialize_pair,
     initialized_pairs,
     latest_artifacts,
+    newer_codex_conversations,
     normalize_argv,
     pair_native_session_id,
     pair_runtime_socket,
@@ -488,6 +489,162 @@ class AgentsOwlTests(unittest.TestCase):
         )
         self.assertEqual(startup.split("; exec ", 1)[1], "codex")
         self.assertNotIn("native_session_id", event)
+
+    def write_rollout(
+        self, native_id: str, *turns: tuple[str, str], cwd: Path | None = None, **meta: object
+    ) -> Path:
+        path = self.root / "codex-home" / "sessions" / "2026" / f"rollout-{native_id}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        records: list[dict[str, object]] = [{
+            "payload": {"session_id": native_id, "id": native_id, "cwd": str(cwd or self.repo), **meta},
+        }]
+        for timestamp, event in turns:
+            records.append({"timestamp": timestamp, "payload": {"type": event}})
+        path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+        return path
+
+    def bind_cleared_codex(self, role: str, *, newer_event: str = "task_complete") -> Path:
+        """Bind a role to `old` after its TUI moved to `middle` and then `new`."""
+
+        root = initialize_pair(
+            self.repo, self.state, "demo", worker_provider="codex" if role == "worker" else "claude"
+        )
+        bindings = root / "native-sessions.json"
+        bindings.write_text(json.dumps({role: {
+            "provider": "codex", "native_session_id": "old", "created_at": "2026-01-01T09:00:00+09:00",
+        }}), encoding="utf-8")
+        self.write_rollout("middle", ("2026-01-03T00:00:00.000Z", "task_complete"))
+        self.write_rollout("new", ("2026-01-04T00:00:00.000Z", newer_event))
+        # Resuming the abandoned conversation writes metadata to it last.
+        self.write_rollout(
+            "old",
+            ("2026-01-02T00:00:00.000Z", "task_complete"),
+            ("2026-01-05T00:00:00.000Z", "thread_settings_applied"),
+        )
+        environment = patch.dict(os.environ, {"CODEX_HOME": str(self.root / "codex-home")})
+        environment.start()
+        self.addCleanup(environment.stop)
+        return bindings
+
+    def select_first_session(self, role: str, *answers: str) -> None:
+        args = build_parser().parse_args([
+            "--repo", str(self.repo), "--state-home", str(self.state), "i" if role == "worker" else "r",
+        ])
+        with patch("agents_owl.cli.sys.stdin.isatty", return_value=True), patch(
+            "agents_owl.cli.sys.stdout.isatty", return_value=True
+        ), patch("builtins.input", side_effect=["1", *answers]):
+            args.func(args)
+
+    def test_resume_after_codex_clear_offers_newest_conversation_and_rebinds(self) -> None:
+        bindings = self.bind_cleared_codex("worker")
+        with patch("agents_owl.cli.runtime_state", return_value="exited"), patch(
+            "agents_owl.cli.launch_runtime"
+        ) as launch:
+            self.select_first_session("worker", "")
+            self.assertIn("codex resume new ", launch.call_args.args[2][-1])
+            # Confirmed once: the next resume must not ask again.
+            self.select_first_session("worker")
+        self.assertIn("codex resume new ", launch.call_args.args[2][-1])
+        self.assertEqual(
+            json.loads(bindings.read_text(encoding="utf-8"))["worker"]["native_session_id"], "new"
+        )
+
+    def test_keeping_bound_codex_conversation_is_remembered(self) -> None:
+        bindings = self.bind_cleared_codex("worker")
+        with patch("agents_owl.cli.runtime_state", return_value="exited"), patch(
+            "agents_owl.cli.launch_runtime"
+        ) as launch:
+            self.select_first_session("worker", "3")
+            self.select_first_session("worker")
+        self.assertIn("codex resume old ", launch.call_args.args[2][-1])
+        self.assertEqual(
+            json.loads(bindings.read_text(encoding="utf-8"))["worker"]["native_session_id"], "old"
+        )
+
+    def test_noninteractive_resume_keeps_binding_and_warns(self) -> None:
+        self.bind_cleared_codex("worker")
+        with patch("agents_owl.cli.sys.stdin.isatty", return_value=False), patch(
+            "agents_owl.cli.sys.stderr"
+        ) as stderr:
+            command, _ = self.pair_session("worker")
+        self.assertEqual(command, "codex resume old")
+        self.assertIn("new was used more recently", "".join(
+            call.args[0] for call in stderr.write.call_args_list
+        ))
+
+    def test_newer_codex_conversations_exclude_unrelated_rollouts(self) -> None:
+        bindings = self.bind_cleared_codex("worker")
+        other_root = initialize_pair(self.repo, self.state, "other")
+        (other_root / "native-sessions.json").write_text(json.dumps({
+            "peer": {"provider": "codex", "native_session_id": "owned"},
+        }), encoding="utf-8")
+        turn = ("2026-01-09T00:00:00.000Z", "task_complete")
+        self.write_rollout("owned", turn)
+        self.write_rollout("elsewhere", turn, cwd=self.root)
+        self.write_rollout("executed", turn, source="exec")
+        self.write_rollout("child", turn, source={"subagent": "review"})
+        self.write_rollout("spawned", turn, thread_source="subagent")
+        self.write_rollout("no-turn", ("2026-01-09T00:00:00.000Z", "thread_settings_applied"))
+        found = newer_codex_conversations(bindings, "worker", self.repo, "old")
+        self.assertEqual([item.native_session_id for item in found], ["new", "middle"])
+
+    def test_running_codex_is_not_killed_while_a_newer_conversation_works(self) -> None:
+        self.bind_cleared_codex("worker", newer_event="task_started")
+        with patch("agents_owl.cli.runtime_state", return_value="running"), patch(
+            "agents_owl.cli.replay_idle_codex_runtime"
+        ) as replay, patch("agents_owl.cli.attach_runtime") as attach:
+            self.select_first_session("worker")
+        replay.assert_not_called()
+        attach.assert_called_once()
+
+    def test_send_back_refuses_a_possibly_abandoned_codex_conversation(self) -> None:
+        self.bind_cleared_codex("worker")
+        inbox = self.state / "pairs" / "demo" / "inbox" / "peer-response.md"
+        inbox.write_text("feedback\n", encoding="utf-8")
+        args = build_parser().parse_args([
+            "--repo", str(self.repo), "--state-home", str(self.state), "send-back", "demo",
+        ])
+        with patch("agents_owl.cli.require_runtime_target"), patch(
+            "agents_owl.cli.queue_codex_prompt"
+        ) as queue, patch("agents_owl.cli.inject_prompt") as inject, self.assertRaisesRegex(
+            SystemExit, "nothing was sent or archived"
+        ):
+            args.func(args)
+        self.assertTrue(inbox.is_file())
+        queue.assert_not_called()
+        inject.assert_not_called()
+
+    def test_claude_pair_follows_clear_but_not_fork(self) -> None:
+        config_dir = self.root / "claude"
+        project = config_dir / "projects" / "repo"
+        project.mkdir(parents=True)
+
+        def transcript(native_id: str, timestamp: str, source: str = "", via: str = "") -> None:
+            records = [{"type": "user", "timestamp": timestamp}]
+            if source:
+                records.insert(0, {
+                    "type": "derived-from",
+                    "sessions": [{"type": "claude_code_session", "id": source, "via": via}],
+                })
+            (project / f"{native_id}.jsonl").write_text(
+                "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
+            )
+
+        transcript("first", "2026-01-01T00:00:00.000Z")
+        transcript("second", "2026-01-02T00:00:00.000Z", "first", "clear")
+        transcript("third", "2026-01-03T00:00:00.000Z", "second", "clear")
+        transcript("forked", "2026-01-04T00:00:00.000Z", "third", "fork")
+        root = initialize_pair(self.repo, self.state, "demo")
+        bindings = root / "native-sessions.json"
+        bindings.write_text(json.dumps({
+            "worker": {"provider": "claude", "native_session_id": "first"},
+        }), encoding="utf-8")
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(config_dir)}):
+            command, _ = self.pair_session("worker")
+        self.assertEqual(command, "claude --resume third")
+        self.assertEqual(
+            json.loads(bindings.read_text(encoding="utf-8"))["worker"]["native_session_id"], "third"
+        )
 
     def test_custom_pair_command_is_not_rewritten(self) -> None:
         for command in ("my-agent --flag", "claude --resume abc", "codex exec 'hi'"):
