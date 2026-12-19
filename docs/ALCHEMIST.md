@@ -1,37 +1,24 @@
 # Alchemist 接入说明
 
-Alchemist 是 AgentsOwl 从 Research Gate v0 迁出的起点，但 AgentsOwl 不
-拥有 Alchemist 的研究方法论。每轮 worker 和 peer 必须按仓库 `AGENTS.md`
-规定的顺序读取四份核心文档：
+## 项目入口
 
-1. `docs/ARCHITECTURE.md`
-2. `docs/EXPERIMENT_RULES.md`
-3. `docs/strategy_catalog.md`
-4. `docs/experiment_ledger.md`
+以下路径相对 Alchemist 仓库根目录。worker 和 peer 使用同一份 `AGENTS.md` 导航。
+先读 `docs/CONSTITUTION.md` 和 `docs/ARCHITECTURE.md`，再按 `docs/README.md` 查阅任务所需的契约、规范和记录。
+项目宪法由 Human 裁决，优先于其他项目文档。归档只供追溯。
 
-代码审查另读 `docs/review/README.md`；挂起项仅在任务相关或 human 提升时读
-`docs/parking_lot.md`。
+Alchemist 自主维护量化交易系统，接入由 Sieve 研究、认可并定版的策略。
+工程评审查 `docs/review/README.md`，待办查 `docs/records/issues.md`，治理变更查 `docs/records/governance.md`。
+peer 只提供有证据的建议。AgentsOwl 的本机记录不授予操作权限，也不替代项目记账。
 
-## 对旧双 AI 流程的修正
+## 固定 pair 的入口更新
 
-- 不恢复 E-017 已撤销的强制 `dual_ai_workflow`。
-- E-020 将保留形式明确为可选 worker + advisory peer，并把工具迁出项目。
-- peer 是可选的独立第二视角，不是 Pruner、批准者或路线冻结者。
-- 研究假设可以发散；生产架构仍按 `ARCHITECTURE.md` 收敛。
-- AI 脑内否决仅限硬错误：未来泄漏、无法成交、成本模型错误、逻辑自相
-  矛盾。经济性由廉价、统一、可失败的实验判断。
-- peer 必须匹配 S0-S4 阶段。不能用 S3/S4 的确认强度阻断 S1 扫描，也不能
-  用孤立正点绕过后续验证。
-- 负结果必须声明 operationalization、死亡机制、外推边界和仍存活假设。
-- 冻结、解冻、reserved/lockbox 消费与候选状态推进只由 human 裁决；
-  AgentsOwl 的本地 decision note 不具备这些权力。
-
-Alchemist 根目录的 `.agents-owl.json` 只列出权威文件，不复制规则，避免
-工具仓库与项目仓库形成两份会漂移的事实源。
+Alchemist 的 `.agents-owl.json` 指定协作提示中的文件列表。列表变化后，在 Alchemist 仓库根目录
+对受影响的固定 pair 执行 `agents-owl init <pair>`，再用 `agents-owl status <pair>` 核对路径。
+刷新只更新后续提示使用的索引，已发出的交接内容保持原样。
 
 ## 当前 shell 入口
 
-新 shell（或 `source ~/.bashrc`）中：
+在 Alchemist 仓库根目录使用已配置的 `ff` 别名。
 
 ```text
 ff          列出全部 Alchemist 会话，编号选择后执行 action
