@@ -95,8 +95,13 @@ reply or complete transcript. `send-back` references the peer response. Both
 move their inbox file into timestamped `artifacts/`; inbox disappearance after
 success is expected. There is no freshness timestamp gate. If the inbox file
 is missing, generate the intended current material; never blindly recycle an
-old artifact. If sending fails after archival, inspect state and confirm
-whether it arrived before retrying to avoid duplicate requests.
+old artifact.
+
+Report the printed outcome as it is; none of them means the agent has read or
+finished anything. `submitted`: queued in Codex. `typed`: the text waits in the
+receiving terminal until the user presses Enter there. `could not confirm`: it
+may have arrived, so do not resend or use another channel; ask the user to
+check the receiving session first.
 
 ## Setup and reconnect
 

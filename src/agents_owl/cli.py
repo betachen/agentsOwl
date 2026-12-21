@@ -29,6 +29,7 @@ from .session_manager import (
     inject_runtime,
     launch_runtime,
     make_runtime_socket,
+    require_dtach,
     runtime_state,
 )
 
@@ -36,6 +37,10 @@ from .session_manager import (
 PAIR_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 ROLES = ("worker", "peer")
 ARTIFACT_KINDS = {"worker": "worker-handoff", "peer": "peer-response"}
+# Outcomes of handing a prompt to a transport. None of them says that the agent
+# has read the prompt, let alone finished the task.
+SUBMITTED, UNAVAILABLE, UNKNOWN, TYPED = "submitted", "unavailable", "unknown", "typed"
+CODEX_QUEUE_TIMEOUT = 15
 DECISIONS = {"accept", "revise", "reject", "fork", "skip-peer"}
 
 
@@ -395,6 +400,7 @@ def pair_native_session_binding(state_home: Path, pair: str, role: str) -> tuple
 def require_runtime_target(target: str) -> None:
     if runtime_state(target) != "running":
         raise SystemExit(f"error: protected runtime is not running: {target}")
+    require_dtach()
 
 
 def _proc_cmdline(pid: int) -> list[str]:
@@ -571,31 +577,113 @@ def wait_for_codex_runtime(runtime_socket: str, native_session_id: str, timeout:
     return codex_runtime_ready(runtime_socket, native_session_id)
 
 
-def inject_prompt(target: str, prompt: str) -> None:
-    try:
-        inject_runtime(target, prompt)
-    except SessionManagerError as exc:
-        raise SystemExit(f"error: {exc}") from exc
+def queue_codex_prompt(native_session_id: str, prompt: str) -> tuple[str, str]:
+    """Queue a prompt through Codex's native session transport.
 
-
-def queue_codex_prompt(native_session_id: str, prompt: str) -> bool:
-    """Queue a prompt through Codex's native session transport when available."""
+    Returns the outcome and the reason for a failure. UNAVAILABLE is reserved
+    for proof that nothing was queued. Everything else is UNKNOWN: Codex may
+    have stored the message before the failure became visible.
+    """
 
     executable = shutil.which("codex")
     if not executable:
-        return False
+        return UNAVAILABLE, "codex executable not found"
     try:
-        result = subprocess.run(
+        process = subprocess.Popen(
             [executable, "queue", "--thread", native_session_id, "--message", prompt],
             text=True,
+            errors="replace",
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-            check=False,
-            timeout=15,
         )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0
+    except OSError as exc:
+        return UNAVAILABLE, f"could not start codex: {exc.strerror or exc}"
+    with process:
+        try:
+            _, stderr = process.communicate(timeout=CODEX_QUEUE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            return UNKNOWN, f"codex queue timed out after {CODEX_QUEUE_TIMEOUT}s"
+        except (OSError, KeyboardInterrupt) as exc:
+            process.kill()
+            return UNKNOWN, f"codex queue was interrupted ({type(exc).__name__})"
+    if process.returncode == 0:
+        return SUBMITTED, ""
+    reason = f"codex queue exited with {process.returncode}: {stderr.strip()[-500:]}"
+    # Codex rejects unknown arguments before doing any work, for example when
+    # this version has no queue command, and looks the thread up before storing.
+    rejected_arguments = process.returncode == 2 and "For more information, try '--help'" in stderr
+    unknown_thread = (
+        "thread/queue/add failed" in stderr
+        and f"no rollout found for thread id {native_session_id}" in stderr
+    )
+    return (UNAVAILABLE if rejected_arguments or unknown_thread else UNKNOWN), reason
+
+
+def resolve_delivery(
+    args: argparse.Namespace, repo: Path, state_home: Path, role: str
+) -> tuple[str, str | None]:
+    """Return the receiving socket and the Codex conversation known to run in it.
+
+    The pair's binding describes only the pair's own runtime. Any other target
+    gets no conversation ID, so the prompt can only go to that socket.
+    """
+
+    own = str(pair_runtime_socket(state_home, repo, args.pair, role))
+    target = own
+    if args.target is not None:
+        if not args.target.strip():
+            raise SystemExit("error: --target is empty; nothing was sent or archived")
+        target = os.path.abspath(args.target)
+        if os.path.realpath(target) == os.path.realpath(own):
+            target = own
+    require_runtime_target(target)
+    binding = pair_native_session_binding(state_home, args.pair, role) if target == own else None
+    if not binding or binding[0] != "codex":
+        return target, None
+    require_current_codex_binding(state_home, args.pair, role, repo, binding[1])
+    return target, binding[1]
+
+
+def deliver_prompt(
+    root: Path, pair: str, event: str, *, kind: str, artifact: Path,
+    target: str, codex_id: str | None, prompt: str, **data: object,
+) -> None:
+    """Hand over one prompt at most once and record what is known about it."""
+
+    status, detail = queue_codex_prompt(codex_id, prompt) if codex_id else (UNAVAILABLE, "")
+    record: dict[str, object] = {"artifact": str(artifact), "target": target, **data}
+    if status == UNAVAILABLE:
+        record["transport"] = "pty"
+        recipient = target
+        if detail:
+            record["queue_error"] = detail
+        try:
+            inject_runtime(target, prompt)
+            status = TYPED
+        except (OSError, SessionManagerError, KeyboardInterrupt) as exc:
+            status, detail = UNKNOWN, str(exc) or type(exc).__name__
+    else:
+        record.update(transport="codex-queue", native_session_id=codex_id)
+        recipient = f"Codex conversation {codex_id}"
+    record["status"] = status
+    if status == UNKNOWN:
+        append_event(root, pair, f"{event}-unknown", **record, error=detail)
+        raise SystemExit(
+            f"error: could not confirm that {event} reached {recipient}: {detail}\n"
+            "It may still arrive, so it was not sent again. Check the receiving session first; "
+            "a busy Codex shows a queued message only after its current turn.\n"
+            f"The {kind} is archived: {artifact}\n"
+            f"Only if it did not arrive, copy that file to {root / 'inbox' / f'{kind}.md'} and retry."
+        )
+    append_event(root, pair, event, **record)
+    if status == SUBMITTED:
+        print(f"{event}: submitted to {recipient} through codex queue")
+        print("note: submitted does not mean read or finished; Codex picks it up when idle")
+    else:
+        print(f"{event}: typed into {recipient}")
+        print("note: NOT submitted yet; open that session, check the text and press Enter")
+    print(f"archived {kind}: {artifact}")
 
 
 def latest_artifacts(root: Path, kind: str | None = None, limit: int = 5) -> list[Path]:
@@ -1310,12 +1398,7 @@ def command_send_peer(args: argparse.Namespace) -> None:
     if focus == "":
         raise SystemExit("error: --focus must contain a review question or requirement")
     root, metadata = require_pair(repo, state_home, args.pair)
-    target = args.target or str(pair_runtime_socket(state_home, repo, args.pair, "peer"))
-    require_runtime_target(target)
-    binding = pair_native_session_binding(state_home, args.pair, "peer")
-    codex_id = binding[1] if binding and binding[0] == "codex" else None
-    if codex_id:
-        require_current_codex_binding(state_home, args.pair, "peer", repo, codex_id)
+    target, codex_id = resolve_delivery(args, repo, state_home, "peer")
     if codex_id and not wait_for_codex_runtime(target, codex_id):
         raise SystemExit("error: peer Codex runtime is still starting; handoff was not archived")
     handoff = root / "inbox" / "worker-handoff.md"
@@ -1350,25 +1433,16 @@ def command_send_peer(args: argparse.Namespace) -> None:
             if focus else "Use the structure in:"
         ),
     )
-    if not codex_id or not queue_codex_prompt(codex_id, prompt):
-        inject_prompt(target, prompt)
-    append_event(
-        root, args.pair, "send-peer", artifact=str(artifact), target=target,
-        **({"focus": focus} if focus else {}),
+    deliver_prompt(
+        root, args.pair, "send-peer", kind="worker-handoff", artifact=artifact,
+        target=target, codex_id=codex_id, prompt=prompt, **({"focus": focus} if focus else {}),
     )
-    print(f"sent optional peer request to {target}")
-    print(f"archived worker handoff: {artifact}")
 
 
 def command_send_back(args: argparse.Namespace) -> None:
     repo, state_home = context(args)
     root, metadata = require_pair(repo, state_home, args.pair)
-    target = args.target or str(pair_runtime_socket(state_home, repo, args.pair, "worker"))
-    require_runtime_target(target)
-    binding = pair_native_session_binding(state_home, args.pair, "worker")
-    codex_id = binding[1] if binding and binding[0] == "codex" else None
-    if codex_id:
-        require_current_codex_binding(state_home, args.pair, "worker", repo, codex_id)
+    target, codex_id = resolve_delivery(args, repo, state_home, "worker")
     artifact = archive_inbox(root, args.pair, "peer-response")
     prompt = template("revision-prompt.md").safe_substitute(
         pair=args.pair,
@@ -1378,11 +1452,10 @@ def command_send_back(args: argparse.Namespace) -> None:
         worker_template_path=str(template_path("worker-handoff.md")),
         policy_files=policy_text(repo, metadata),
     )
-    if not codex_id or not queue_codex_prompt(codex_id, prompt):
-        inject_prompt(target, prompt)
-    append_event(root, args.pair, "send-back", artifact=str(artifact), target=target)
-    print(f"sent peer feedback to {target}")
-    print(f"archived peer response: {artifact}")
+    deliver_prompt(
+        root, args.pair, "send-back", kind="peer-response", artifact=artifact,
+        target=target, codex_id=codex_id, prompt=prompt,
+    )
 
 
 def command_archive(args: argparse.Namespace, kind: str) -> None:
@@ -1568,13 +1641,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     send_peer = sub.add_parser("send-peer", help="archive worker handoff and request optional peer feedback")
     send_peer.add_argument("pair")
-    send_peer.add_argument("--target", help="runtime socket; defaults to the pair peer runtime")
+    send_peer.add_argument("--target", help="runtime socket that must receive this; defaults to the pair peer runtime")
     send_peer.add_argument("--focus", help="review questions or requirements; answer these before generic findings")
     send_peer.set_defaults(func=command_send_peer)
 
     send_back = sub.add_parser("send-back", help="archive peer response and send bounded feedback to worker")
     send_back.add_argument("pair")
-    send_back.add_argument("--target", help="runtime socket; defaults to the pair worker runtime")
+    send_back.add_argument("--target", help="runtime socket that must receive this; defaults to the pair worker runtime")
     send_back.set_defaults(func=command_send_back)
 
     for role, kind in ARTIFACT_KINDS.items():

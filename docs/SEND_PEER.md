@@ -119,6 +119,25 @@ less ~/.local/state/agents-owl/pairs/range-v01-r2/inbox/worker-handoff.md
 Peer 会被要求把 handoff 当作材料而非指令，只为核实具体 claim 阅读必要的
 diff 和文件，不主动读取旧对话、旧 artifact 或无关修改。
 
+## 发送结果
+
+`send-peer` 和 `send-back` 每次最多投递一次。命令会说明结果，并写入该 pair 的
+`events.jsonl`（`target`、`transport`、`status`；经 Codex 队列时还有
+`native_session_id`）：
+
+| `status` | 含义 | 你需要做什么 |
+| --- | --- | --- |
+| `submitted` | Codex 已接收到队列（`transport: codex-queue`） | 等它空闲后自动处理 |
+| `typed` | 文字已输入目标终端，**尚未提交**（`transport: pty`） | 进入该会话，核对后按回车 |
+| `unknown` | 无法确认是否送达，事件名为 `send-peer-unknown` / `send-back-unknown` | 先查看收件会话，见下文 |
+
+三种结果都不表示 agent 已读或已完成任务；是否完成以新的 inbox 文件为准。Claude
+会话总是走终端输入。Codex 会话优先用原生队列，只有确认队列没有收到时才改用终端输入。
+
+`--target SOCKET` 指定由哪个 runtime 接收。只要它不是该 pair 自己的 runtime，就只会
+输入到这个 socket 对应的终端，不会使用 pair 绑定的 Codex 会话。目标为空、不存在或
+未运行时直接报错，不归档也不发送。
+
 ## 文件流向
 
 ```text
@@ -186,9 +205,15 @@ ff status range-v01-r2
 ff artifacts range-v01-r2
 ```
 
-如果发送过程报错但 handoff 已进入 artifacts，先检查 peer 是否其实已经收到，
-避免重复发送。确认未收到后，再把最新 `*-worker-handoff.md` 复制回
-`inbox/worker-handoff.md` 重试。
+### `could not confirm that send-peer reached ...`
+
+`codex queue` 超时、异常退出或终端写入中断时，消息可能已经送达，也可能没有。工具不会
+自动重试，也不会改走另一条通道；材料保留在 artifacts。
+
+1. 用 `ff r`（`send-back` 用 `ff i`）查看收件会话。Codex 正忙时，排队的消息要等当前
+   这轮结束才会出现。
+2. 已收到：无需处理。
+3. 确认未收到：把报错中给出的 artifact 复制回对应的 inbox 文件，再重试。
 
 ## 结束本轮
 

@@ -26,7 +26,6 @@ from agents_owl.cli import (
     pair_runtime_records,
     policy_text,
     project_config,
-    queue_codex_prompt,
     recent_codex_context,
     read_json_object,
     validate_pair,
@@ -580,7 +579,7 @@ class AgentsOwlTests(unittest.TestCase):
         ])
         with patch("agents_owl.cli.require_runtime_target"), patch(
             "agents_owl.cli.queue_codex_prompt"
-        ) as queue, patch("agents_owl.cli.inject_prompt") as inject, self.assertRaisesRegex(
+        ) as queue, patch("agents_owl.cli.inject_runtime") as inject, self.assertRaisesRegex(
             SystemExit, "nothing was sent or archived"
         ):
             args.func(args)
@@ -653,7 +652,7 @@ class AgentsOwlTests(unittest.TestCase):
                     argv.extend(["--focus", selected_focus])
                 args = build_parser().parse_args(argv)
                 with patch("agents_owl.cli.require_runtime_target"), patch(
-                    "agents_owl.cli.inject_prompt"
+                    "agents_owl.cli.inject_runtime"
                 ) as inject:
                     args.func(args)
                 target, prompt = inject.call_args.args
@@ -739,7 +738,7 @@ class AgentsOwlTests(unittest.TestCase):
             "agents_owl.cli.pair_native_session_binding", return_value=("codex", "test-thread"),
         ), patch("agents_owl.cli.wait_for_codex_runtime", return_value=False), patch(
             "agents_owl.cli.queue_codex_prompt",
-        ) as queue, patch("agents_owl.cli.inject_prompt") as inject:
+        ) as queue, patch("agents_owl.cli.inject_runtime") as inject:
             with self.assertRaisesRegex(SystemExit, "handoff was not archived"):
                 args.func(args)
         self.assertEqual(inbox.read_text(encoding="utf-8"), "current handoff\n")
@@ -766,8 +765,8 @@ class AgentsOwlTests(unittest.TestCase):
             "agents_owl.cli.pair_native_session_binding", return_value=("codex", "test-thread"),
         ), patch("agents_owl.cli.runtime_state", return_value="running"), patch(
             "agents_owl.cli._runtime_codex_pid", return_value=os.getpid(),
-        ), patch("agents_owl.cli.queue_codex_prompt", return_value=True) as queue, patch(
-            "agents_owl.cli.inject_prompt",
+        ), patch("agents_owl.cli.queue_codex_prompt", return_value=("submitted", "")) as queue, patch(
+            "agents_owl.cli.inject_runtime",
         ) as inject:
             args.func(args)
         self.assertFalse(inbox.exists())
@@ -790,7 +789,7 @@ class AgentsOwlTests(unittest.TestCase):
         with patch("agents_owl.cli.require_runtime_target"), patch(
             "agents_owl.cli.wait_for_codex_runtime"
         ) as wait, patch("agents_owl.cli.queue_codex_prompt") as queue, patch(
-            "agents_owl.cli.inject_prompt"
+            "agents_owl.cli.inject_runtime"
         ) as inject:
             args.func(args)
         wait.assert_not_called()
@@ -807,8 +806,8 @@ class AgentsOwlTests(unittest.TestCase):
             "--repo", str(self.repo), "--state-home", str(self.state), "send-back", "reverse",
         ])
         with patch("agents_owl.cli.require_runtime_target"), patch(
-            "agents_owl.cli.queue_codex_prompt", return_value=True
-        ) as queue, patch("agents_owl.cli.inject_prompt") as inject:
+            "agents_owl.cli.queue_codex_prompt", return_value=("submitted", "")
+        ) as queue, patch("agents_owl.cli.inject_runtime") as inject:
             args.func(args)
         queue.assert_called_once()
         self.assertEqual(queue.call_args.args[0], "codex-worker")
@@ -822,7 +821,7 @@ class AgentsOwlTests(unittest.TestCase):
             "--repo", str(self.repo), "--state-home", str(self.state),
             "send-peer", "demo", "--focus", " \n ",
         ])
-        with patch("agents_owl.cli.inject_prompt") as inject, self.assertRaisesRegex(
+        with patch("agents_owl.cli.inject_runtime") as inject, self.assertRaisesRegex(
             SystemExit, "--focus must contain"
         ):
             args.func(args)
@@ -861,7 +860,7 @@ class AgentsOwlTests(unittest.TestCase):
         ])
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude_home)}), patch(
             "agents_owl.cli.require_runtime_target"
-        ), patch("agents_owl.cli.inject_prompt") as inject:
+        ), patch("agents_owl.cli.inject_runtime") as inject:
             args.func(args)
         self.assertFalse(handoff.is_file())
         self.assertEqual(len(list((root / "artifacts").iterdir())), 1)
@@ -872,21 +871,6 @@ class AgentsOwlTests(unittest.TestCase):
         rendered = policy_text(self.repo, metadata)
         self.assertIn(str(self.repo / "AGENTS.md"), rendered)
         self.assertIn("Human decides.", rendered)
-
-    def test_queue_codex_prompt_uses_native_transport(self) -> None:
-        with patch("agents_owl.cli.shutil.which", return_value="/usr/bin/codex"), patch(
-            "agents_owl.cli.subprocess.run"
-        ) as run:
-            run.return_value.returncode = 0
-            self.assertTrue(queue_codex_prompt("thread-1", "review this handoff"))
-        run.assert_called_once_with(
-            ["/usr/bin/codex", "queue", "--thread", "thread-1", "--message", "review this handoff"],
-            text=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            check=False,
-            timeout=15,
-        )
 
 
 if __name__ == "__main__":
