@@ -41,7 +41,7 @@ sudo apt install dtach
 Codex 无需额外配置。首次启动直接运行原生 `codex`；当该会话产生了可识别的
 rollout 后，AgentsOwl 在受保护 PTY 中执行 `codex resume <native-id>`。
 
-Claude 也无需安装 hook。恢复 pair 依赖 Claude 的原生历史，而 Claude 默认会清理旧会话；
+恢复 pair 依赖 Claude 的原生历史，而 Claude 默认会清理旧会话；
 需要长期保留时，在 `~/.claude/settings.json` 中调大 `cleanupPeriodDays`（例如 3650）。
 
 ## 日常流程
@@ -68,7 +68,6 @@ ff r                    # 只列 peer
 rollout ID 重启；这不会创建新会话。恢复界面默认预览最近约四轮问答，确保最近一条
 回复可见，同时保留完整原生上下文。需要查看全部 transcript 时仍可按 `Ctrl+T`，按
 `q` 返回输入界面。若任务仍在执行，则不会重启，只 attach 到现有 runtime。
-对正在运行的 Codex，`ff r` 不会自动发送 `Ctrl+T`，因此会直接回到当前主界面。
 反向组合中的 Codex worker 在 `ff i` 下使用相同的 Codex 恢复逻辑；Claude peer
 在 `ff r` 下按 Claude 原生会话恢复。
 
@@ -108,8 +107,7 @@ AgentsOwl 启动的 Codex（pair 和 solo）都带 `--no-daemon`，需要支持�
 agents-owl session PAIR worker --fresh
 ```
 
-运行哪个客户端、恢复哪个会话只由 pair 的登记决定，不接受自定义启动命令，因此运行中的
-会话与 `send-peer`/`send-back` 的收件会话始终一致。模型等选项请在客户端自己的配置
+运行哪个客户端、恢复哪个会话只由 pair 的登记决定，不接受自定义启动命令。模型等选项请在客户端自己的配置
 （`~/.claude/settings.json`、`~/.codex/config.toml`）中设置。
 
 查看 pair 状态时名称可以省略：

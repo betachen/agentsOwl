@@ -164,16 +164,14 @@ ff artifacts range-v01-r2
 
 1. Pair 名只能包含字母、数字、`_` 和 `-`。
 2. 用 `ff session PAIR worker|peer` 启动两个角色；`send-peer PAIR` 按 pair 名寻址。
-3. 发送前确认 worker、peer 都是 `running`，并确认 peer 当前空闲。工具能判断
-   runtime 是否存活，但不知道 AI 是否正在回答。
-4. Handoff 应是短摘要，只列路径、symbol、命令和结论。不要内嵌完整代码、
+3. Handoff 应是短摘要，只列路径、symbol、命令和结论。不要内嵌完整代码、
    diff、长日志或完整回答。
-5. `send-peer` 会把 handoff 从 inbox **移动**到 artifacts。发送后 inbox 中
+4. `send-peer` 会把 handoff 从 inbox **移动**到 artifacts。发送后 inbox 中
    消失是正常的；下一轮必须由 worker 写一份新的 handoff。
-6. 同一 peer session 会积累自身上下文。同一任务的小修订可以复用；新任务、
+5. 同一 peer session 会积累自身上下文。同一任务的小修订可以复用；新任务、
    跨模块任务或历史很长时应新建 pair/peer。
-7. Peer 结论只是建议，不是项目批准、否决或 human 决策。
-8. 任务运行中按 `Ctrl+\` 可安全 detach 并返回 shell；重新执行同一个
+6. Peer 结论只是建议，不是项目批准、否决或 human 决策。
+7. 任务运行中按 `Ctrl+\` 可安全 detach 并返回 shell；重新执行同一个
    `ff session PAIR ROLE` 即可接入。正常 `/exit` 或 `/quit` 会结束 runtime。
 
 ## 常见错误

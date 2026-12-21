@@ -7,7 +7,7 @@ ff solo claude
 ff solo codex
 ```
 
-无需 `init`、pair、topic、peer 或交接文件。直接启动 PATH 中的 `claude` /
+无需 `init`、pair 或交接文件。直接启动 PATH 中的 `claude` /
 `codex`，由 dtach 保持后台运行，保留 agent 原生交互界面。
 
 ## 离开与返回
@@ -48,7 +48,7 @@ solo 会话通过 `ff solo ...` 接回，不出现在 worker/peer 的 `ff i/r` �
 - 默认使用调用命令时的确切目录，子目录不会被替换成 Git 根目录，非 Git 目录也能用。
 - 不采用继承的 `AGENTS_OWL_REPO`；可以明确使用 `ff --repo /path/to/task solo claude`。
 - 不读取 AgentsOwl 的项目配置，不加载 Alchemist 的材料或交接模板，不设置 worker/peer 角色。
-- 启动时移除继承的 `AGENTS_OWL_*` 协作变量与旧 worker/peer 命令变量，避免误登记为 managed session。
+- 启动时移除继承的 `AGENTS_OWL_*` 协作变量。
 - 正常保留 provider 的全局设置、认证环境及适用于当前目录的项目规则。solo 不是配置隔离或文件访问沙箱。
 - runtime socket 位于 AgentsOwl state 目录，默认是 `~/.local/state/agents-owl/runtimes/`，不在任务目录生成额外文件。
 - Codex 首次启动由原生 TUI 创建 rollout；工具会记录首次启动前该目录已有的

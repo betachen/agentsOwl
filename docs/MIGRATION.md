@@ -53,27 +53,6 @@ sessions --all / --json                    → 无对应选项
 - 旧索引 `~/.local/state/agents-owl/sessions/` 不再读取，也不会自动删除。原生对话仍归
   provider 所有，可用 `claude --resume` 或 `codex resume` 打开。
 
-## Shell alias 迁移
-
-删除五个旧 alias，只保留一个指向项目的 `ff`：
-
-```bash
-alias ff='cd /path/to/project && /path/to/agentsOwl/bin/agents-owl'
-```
-
-旧行为已经迁入 AgentsOwl 参数：
-
-```text
-ff          → 全部会话列表/选择器
-ff i        → worker 列表/选择器
-ff r        → peer 列表/选择器
-```
-
-实际 `.bashrc` 中使用完整路径，避免 alias 执行时变量不存在。
-
-这些入口默认进入由透明 PTY 保护的 Claude/Codex 原生 TUI。SSH 异常断开
-后重新执行 `ff`，选择 `running` 会话并 attach；不需要额外启动参数。
-
 ## 旧数据
 
 旧 `.agent-console` 数据不会自动删除。若其中有需要保留的历史，先复制到

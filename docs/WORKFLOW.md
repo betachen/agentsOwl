@@ -78,13 +78,6 @@ Peer 不拥有 veto。它不能冻结路线、批准发布、扩大任务，或�
 
 ## 保护 runtime 与并发
 
-v0.1 兼容 pair session 名为：
-
-```text
-owl-<pair>-worker
-owl-<pair>-peer
-```
-
 `session PAIR ROLE` 在 runtime 不存在时创建，存在时直接 attach。
 AgentsOwl 通过透明 `dtach` PTY 抵抗 SSH 断线；原生 session ID 仍是身份。
 

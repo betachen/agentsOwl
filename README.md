@@ -63,18 +63,9 @@ ff solo codex      # 当前目录的独立 Codex
 
 轻量任务直接使用 `ff solo claude` 或 `ff solo codex`。它以当前目录（不是
 Git 根目录）为工作环境，不读取 `.agents-owl.json`、不注入 worker/peer
-模板、不自动恢复历史对话，也不出现在 `ff` 的会话列表中。agent 仍读取其自身的全局
+模板，也不出现在 `ff` 的会话列表中。agent 仍读取其自身的全局
 设置和当前项目适用的规则；solo 不会禁用这些规则。
 
-按 `Ctrl+\` 脱离后，在同一目录重复同一命令即可接回仍运行的 agent。
-重新接入后若主界面没有显示旧消息，solo Codex 可按 `Ctrl+T` 打开完整 transcript，
-按 `q` 返回；`ff r` 对已经完成的 peer 会自动重启同一 rollout，并在进入时显示最近约
-四轮问答；完整历史仍可按 `Ctrl+T` 打开。这样只优化可见上下文，不截断原生会话历史，
-也不会创建新会话。对仍在执行的 peer 则只 attach，不会打断任务。这只是显示方式，
-不表示上下文丢失。
-不同目录和不同 provider 相互独立。若要在同一目录并行处理另一件事，使用
-`ff solo claude --name another-task`，之后用同一名称接回。正常退出 agent
-后，再执行该命令会启动新对话；solo 不负责恢复已结束对话的历史。
 更多说明见 [Solo 模式](docs/SOLO.md)。
 
 AgentsOwl 默认立即进入 Claude/Codex 原生 TUI。外层 `dtach` 没有窗口、状态栏
@@ -158,9 +149,6 @@ agents-owl artifacts PAIR
 agents-owl show-latest PAIR [--kind worker|peer]
 agents-owl decision PAIR accept|revise|reject|fork|skip-peer [--note TEXT]
 ```
-
-topic 会话（`impl`、`review`、`session new` 等）和旧别名（`send-review` 等）已移除，
-对应的新用法见 [迁移说明](docs/MIGRATION.md)。
 
 全局选项必须放在子命令之前：
 
