@@ -1369,46 +1369,39 @@ def command_send_peer(args: argparse.Namespace) -> None:
     repo, state_home = context(args)
     focus = args.focus.strip() if args.focus is not None else None
     if focus == "":
-        raise SystemExit("error: --focus must contain a review question or requirement")
+        raise SystemExit("error: --focus must contain a question or requirement")
     root, metadata = require_pair(repo, state_home, args.pair)
     target, codex_id = resolve_delivery(args, repo, state_home, "peer")
     if codex_id and not wait_for_codex_runtime(target, codex_id):
         raise SystemExit("error: peer Codex runtime is still starting; handoff was not archived")
-    handoff = root / "inbox" / "worker-handoff.md"
-    if not handoff.is_file():
-        raise SystemExit(f"error: missing inbox artifact: {handoff}")
+    # Select instructions per request, before consuming the handoff.
+    mode = "code-review" if args.code_review else "research"
+    request = template("peer-prompt.md")
+    guidance = template_path(f"{mode}.md").read_text(encoding="utf-8").strip()
+    response = template_path("peer-response.md")
     artifact = archive_inbox(root, args.pair, "worker-handoff")
-    prompt = template("peer-prompt.md").safe_substitute(
+    prompt = request.safe_substitute(
         pair=args.pair,
         repo=str(repo),
+        mode_guidance=guidance,
+        request_ref=f"{mode} / {artifact.name}",
         artifact_path=str(artifact),
         peer_output_path=str(root / "inbox" / "peer-response.md"),
-        peer_template_path=str(template_path("peer-response.md")),
+        peer_template_path=str(response),
         policy_files=policy_text(repo, metadata),
         coordinator_focus=(
-            "## Coordinator's review questions and requirements\n\n"
-            "These requirements come from this send-peer invocation, separately from the worker handoff.\n"
-            "Use them to focus the review; repository policy remains authoritative.\n\n"
-            f"{focus}\n\n"
-            "## End of coordinator focus\n"
+            f"## Coordinator focus\n\n{focus}\n\n## End of coordinator focus\n"
             if focus else ""
         ),
         response_format=(
-            "Answer the coordinator's questions first, in their order, with a direct conclusion "
-            "and concise reasoning for each. Use the requested language and format.\n"
-            "Use the template below as a coverage checklist, not mandatory headings. "
-            "Omit irrelevant or empty sections and repetitive governance boilerplate.\n"
-            "Keep evidence near the claim it supports; prefer repository-relative paths where "
-            "unambiguous, and avoid a separate inventory of every file read.\n"
-            "State material uncertainty and anything not checked that affects the answers. "
-            "Mention other findings only if they materially affect the requested conclusions.\n"
-            "Reference checklist:"
+            "Answer the coordinator's questions first, in order, using the requested language and format.\n"
+            "Use the following as guidance, not mandatory headings:"
             if focus else "Use the structure in:"
         ),
     )
     deliver_prompt(
         root, args.pair, "send-peer", kind="worker-handoff", artifact=artifact,
-        target=target, codex_id=codex_id, prompt=prompt, **({"focus": focus} if focus else {}),
+        target=target, codex_id=codex_id, prompt=prompt, mode=mode, **({"focus": focus} if focus else {}),
     )
 
 
@@ -1416,13 +1409,15 @@ def command_send_back(args: argparse.Namespace) -> None:
     repo, state_home = context(args)
     root, metadata = require_pair(repo, state_home, args.pair)
     target, codex_id = resolve_delivery(args, repo, state_home, "worker")
+    request = template("revision-prompt.md")
+    handoff = template_path("worker-handoff.md")
     artifact = archive_inbox(root, args.pair, "peer-response")
-    prompt = template("revision-prompt.md").safe_substitute(
+    prompt = request.safe_substitute(
         pair=args.pair,
         repo=str(repo),
         artifact_path=str(artifact),
         worker_output_path=str(root / "inbox" / "worker-handoff.md"),
-        worker_template_path=str(template_path("worker-handoff.md")),
+        worker_template_path=str(handoff),
         policy_files=policy_text(repo, metadata),
     )
     deliver_prompt(
@@ -1610,10 +1605,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     session.set_defaults(func=command_session)
 
-    send_peer = sub.add_parser("send-peer", help="archive worker handoff and request optional peer feedback")
+    send_peer = sub.add_parser("send-peer", help="request independent research (default) or a code review")
     send_peer.add_argument("pair")
     send_peer.add_argument("--target", help="runtime socket that must receive this; defaults to the pair peer runtime")
-    send_peer.add_argument("--focus", help="review questions or requirements; answer these before generic findings")
+    send_peer.add_argument(
+        "--code-review", action="store_true",
+        help="review a code change for this request only (default: independent research)",
+    )
+    send_peer.add_argument("--focus", help="questions, scope or response requirements for either mode")
     send_peer.set_defaults(func=command_send_peer)
 
     send_back = sub.add_parser("send-back", help="archive peer response and send bounded feedback to worker")

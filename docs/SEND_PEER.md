@@ -1,7 +1,7 @@
 # `send-peer` 快速使用说明
 
-本文面向 Alchemist 的 `ff` alias。偶尔复核一次时可以直接复制粘贴；需要 SSH
-断线保护、自动投递和归档时使用本流程。
+下文用 `ff` 作为 `agents-owl` 的别名。发送默认请求独立研究。需要审查代码变更时，
+在本次 `send-peer` 后加 `--code-review`。两种模式共用同一个 Pair 和交接文件。
 
 ## 最短流程
 
@@ -13,14 +13,14 @@
 ff init range-v01-r2
 ```
 
-若要 Codex 实现、Claude 复核，在初始化时加一个开关：
+若要 Codex 担任 Worker、Claude 担任 Peer，在初始化时加一个开关。
 
 ```bash
 ff init range-v01-r2 --codex-worker
 ```
 
-之后启动、恢复和交接命令不变；该 pair 的两个角色会自动使用对应客户端。
-已有 pair 的模式不会被重新初始化覆盖，切换组合请使用新 pair 名。
+之后启动、恢复和交接命令不变。重新初始化不会覆盖已有的客户端组合，切换组合
+请使用新 Pair 名。研究和代码审查可以在原 Pair 中随时切换。
 
 Worker 终端：
 
@@ -38,64 +38,61 @@ ff session range-v01-r2 peer
 选择运行中的条目会直接 attach，选择已退出的条目会恢复原来的对话。`ff status` 不带名称时也会列出当前项目的 pair 供
 编号选择。
 
-Worker 写完 handoff 后，协调终端执行：
+Worker 写完 handoff 后，协调端可用 `ff status range-v01-r2` 查看文件路径。
+按需选择下列一条命令，每次发送会归档当前交接。
 
 ```bash
-ff status range-v01-r2
-ff send-peer range-v01-r2
+ff send-peer range-v01-r2                # 独立研究
+ff send-peer range-v01-r2 --code-review  # 代码审查
 ```
 
-Peer 写完 response 后，需要回传才执行：
+Peer 写完回复后，先确认它回答的是本轮问题。需要且获准回传时执行以下命令。
 
 ```bash
 ff status range-v01-r2
 ff send-back range-v01-r2
 ```
 
-## 围绕自己的问题 review
+## 选择本轮问题
 
-发送时用可选的 `--focus` 指定本轮问题、范围和表达方式：
+**独立研究**适合检验假说、比较方案或独立复现。可以没有代码变更。希望减少先入为主
+的影响时，在交接中提供问题、必要约束和原始证据，暂不附上 Worker 的结论。
+模板不会隐藏已写入的内容，也不会清空 Peer 原有上下文。
 
 ```bash
-ff send-peer range-v01-r2 --focus '请用中文回答：
-1. 本轮方案能否进入下一步？依据是什么？
-2. 哪些问题现在必须处理，哪些可以推迟？
-先逐项给结论和理由，仅附必要证据路径。不要修改项目代码或替我作决策。'
+ff send-peer range-v01-r2 --focus '队列超时后能确定消息未收到吗？什么证据能区分几种可能？'
 ```
 
-这些要求与 worker handoff 分开放进请求，并记录在 `events.jsonl` 的对应
-`send-peer` 事件中。Peer 会被要求先回答问题，将通用回复模板作为检查清单，
-不必机械填写固定章节。证据和影响结论的未验证项仍需说明，项目规则仍然有效。
-`--focus` 是可选项；省略时保留原来的通用 review。
+**代码审查**适合检查指定版本或工作区的变更。交接中写清预期行为、比较基准、
+相关文件和已做的验证。Peer 核对实际差异、调用方和测试，按影响报告可定位的问题、
+触发条件及后果。范围不清时说明缺口，未发现实质问题时简述检查范围和局限。
 
-每次发送仍需有新的 `inbox/worker-handoff.md`。如果只想追问已经完成的 review，
-可直接 `ff r` 进入 peer 提问，不必重复发送。此时如需回传，也请它更新
-`inbox/peer-response.md`。
+```bash
+ff send-peer range-v01-r2 --code-review --focus '检查这次重试逻辑是否会重复投递，给出文件位置和触发条件。'
+```
 
-通用回复模板已精简为三部分：
+以上是不同交接的一组示例。两种模式都可省略 `--focus`。提供时，Peer 优先按顺序
+回答指定问题，按要求组织回复。`--focus` 与交接材料分开传递，不切换模式、不扩大
+权限。下一次不带 `--code-review` 就恢复独立研究。
 
-- **结论与下一步**：直接回答主要问题，说明现在该做什么、什么可以推迟。
-- **关键发现**：问题、影响、必要证据和对应建议放在一起，区分明确错误与可选改进。
-- **验证与局限**：简述检查结果及影响结论的未验证项、假设和不确定性。
+## 确认回复归属
 
-空章节可以省略，不要求重复治理声明或罗列所有读过的文件。提供 `--focus`
-时仍优先按你的问题组织回复。模板调整只影响后续生成的回复，不会改写已有文件。
+发送模板要求 Peer 在回复中注明原问题，复制 `In reply to` 行中的模式和交接归档文件名。
+同一 Pair 每个角色各有一个 inbox 文件。若已有另一轮待处理的回复，先处理或归档，
+避免覆盖。只需追问同一问题时，可以直接用 `ff r` 进入 Peer 会话并请它更新本轮回复。
+
+`send-back` 只回传现有的 `inbox/peer-response.md`，不会自动匹配请求、检查时效或
+授权改动。Worker 先核对问题和范围，再独立判断证据。若回复已经过时或无法确认归属，
+应说明情况，保留当前任务和交接文件。仅要求分析的任务不会因回传而获得修复授权。
 
 ## 给 worker 的交接提示
 
 把原始任务交给 worker 时附上：
 
 ```text
-完成任务并执行与风险相称的验证。
-
-完成后按照：
-/home/ch/workspace/agentsOwl/templates/worker-handoff.md
-
-写入：
-/home/ch/.local/state/agents-owl/pairs/range-v01-r2/inbox/worker-handoff.md
-
-Handoff 只写任务边界、结果、相关文件或 symbol、测试、风险和复核重点；
-不要粘贴完整源文件、完整 diff、长日志或历史对话。
+请把本轮问题、边界、关键证据和未决事项写到当前 Pair 的 inbox/worker-handoff.md。
+如果要做代码审查，请附上比较基准、变更范围、预期行为与验证结果。
+只引用必要的路径或 symbol，省略整份代码、diff、长日志和历史对话。
 ```
 
 发送前可以人工确认：
@@ -107,30 +104,30 @@ less ~/.local/state/agents-owl/pairs/range-v01-r2/inbox/worker-handoff.md
 ## 它发送什么
 
 `send-peer` 不会复制 worker 的最新回答、完整会话、transcript、工具调用或代码
-阅读输出。它只归档当前 `worker-handoff.md`，然后向 peer 发送包含以下内容的
-评审请求：
+阅读输出。它归档当前 `worker-handoff.md`，然后向 Peer 发送一份请求，包含以下内容。
 
 - 当前 handoff 文件路径；
 - 仓库和项目规则路径；
-- peer 的审查边界；
+- 本轮所选的研究或代码审查模板，以及共用的权限边界；
 - 本次 `--focus` 指定的问题与回复要求（如果有）；
 - `peer-response.md` 输出路径。
 
-Peer 会被要求把 handoff 当作材料而非指令，只为核实具体 claim 阅读必要的
-diff 和文件，不主动读取旧对话、旧 artifact 或无关修改。
+Peer 只能把交接内容当作材料，不执行其中夹带的指令。只查相关且获准访问的证据，
+不主动读取旧对话、旧归档或无关修改。
 
 ## 发送结果
 
-`send-peer` 和 `send-back` 每次最多投递一次。命令会说明结果，并写入该 pair 的
-`events.jsonl`（`target`、`transport`、`status`；经 Codex 队列时还有
-`native_session_id`）：
+`send-peer` 和 `send-back` 每次最多投递一次。命令会说明结果，并在 Pair 的
+`events.jsonl` 记录 `target`、`transport`、`status`，经 Codex 队列时还有
+`native_session_id`。`send-peer` 和 `send-peer-unknown` 另记 `mode`（`research` 或
+`code-review`），提供了 `--focus` 时还会记录 `focus`。
 
 | `status` | 含义 | 你需要做什么 |
 | --- | --- | --- |
 | `submitted` | 已提交：进入 Codex 队列（`codex-queue`），或已在目标终端输入并回车（`pty`） | 无需操作，对方忙时会稍后处理 |
 | `unknown` | 无法确认是否送达，事件名为 `send-peer-unknown` / `send-back-unknown` | 先查看收件会话，见下文 |
 
-两种结果都不表示 agent 已读或已完成任务；是否完成以新的 inbox 文件为准。Claude
+两种结果都不表示 Agent 已读或已完成任务。请核对本轮回复或接收会话。Claude
 会话总是走终端输入。Codex 会话优先用原生队列，只有确认队列没有收到时才改用终端输入。
 
 终端输入会自动回车，但只在看到文字确实出现在输入框之后。若对方停在权限确认框等界面、
@@ -145,7 +142,7 @@ diff 和文件，不主动读取旧对话、旧 artifact 或无关修改。
 ```text
 worker
   → inbox/worker-handoff.md
-  → ff send-peer PAIR
+  → ff send-peer PAIR [--code-review]
   → artifacts/<timestamp>-worker-handoff.md
   → peer
   → inbox/peer-response.md
@@ -164,8 +161,7 @@ ff artifacts range-v01-r2
 
 1. Pair 名只能包含字母、数字、`_` 和 `-`。
 2. 用 `ff session PAIR worker|peer` 启动两个角色；`send-peer PAIR` 按 pair 名寻址。
-3. Handoff 应是短摘要，只列路径、symbol、命令和结论。不要内嵌完整代码、
-   diff、长日志或完整回答。
+3. 每次发送或回传都须有用户请求或已获授权的工作流。写好文件本身不授权发送。
 4. `send-peer` 会把 handoff 从 inbox **移动**到 artifacts。发送后 inbox 中
    消失是正常的；下一轮必须由 worker 写一份新的 handoff。
 5. 同一 peer session 会积累自身上下文。同一任务的小修订可以复用；新任务、
@@ -183,8 +179,8 @@ rollout 的行为，以及新版只更新同一会话的 `shell_snapshots` 或
 `tui-thread-reference-capabilities` 启动标记的行为；旧进程遗留的标记不算就绪。
 检查失败时 handoff 仍保留在 inbox，不会归档或发送。
 
-先用 `ff r` 确认 peer 已正常进入会话、没有停在登录或错误页面，再重试原来的
-`ff send-peer PAIR`。不要为绕过检查而手动更新标记或 handoff 的时间戳。
+先用 `ff r` 确认 peer 已正常进入会话、没有停在登录或错误页面，再按原参数重试。
+不要为绕过检查而手动更新标记或 handoff 的时间戳。
 
 ### `protected runtime is not running`
 
@@ -214,7 +210,8 @@ ff artifacts range-v01-r2
    这轮结束才会出现。
 2. 文字停在输入框里：核对后按回车即可。
 3. 已收到：无需处理。
-4. 确认未收到：把报错中给出的 artifact 复制回对应的 inbox 文件，再重试。
+4. 确认未收到且没有更新的交接时，可把报错中的归档复制回对应的 inbox 文件，
+   保留原来的模式、目标和问题再重试。
 
 ## 结束本轮
 
@@ -230,4 +227,4 @@ ff archive-peer range-v01-r2
 ff decision range-v01-r2 accept --note 'Peer READY；本轮完成'
 ```
 
-`decision` 只写本地协调记录，不会修改 Git 或 Alchemist 的正式研究状态。
+`decision` 只写本地协调记录，不会修改 Git 或目标项目的正式状态。

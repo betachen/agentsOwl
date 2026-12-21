@@ -18,12 +18,18 @@ AgentsOwl 保留旧工具的断线保护、handoff、artifact 和事件日志能
 旧命令和旧角色名已移除，请改用：
 
 ```text
-send-review          → send-peer
+send-review          → send-peer（代码审查加 --code-review）
 archive-implementer  → archive-worker
 archive-review       → archive-peer
 impl/implementer     → worker
 review/reviewer      → peer
 ```
+
+## 选择 Peer 任务
+
+原来用 `send-peer PAIR` 请求代码审查的脚本，请改用 `send-peer PAIR --code-review`。
+不带该开关时默认请求独立研究。两种方式都支持 `--focus` 和 `--target`，沿用相同的
+交接文件、归档和 `send-back` 命令。旧回复仍可回传，先按问题和范围核对任务归属。
 
 ## 移除自定义启动命令
 

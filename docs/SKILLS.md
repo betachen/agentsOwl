@@ -1,7 +1,7 @@
 # 在 Claude 和 Codex 中使用 AgentsOwl skill
 
 仓库中的 `skills/agents-owl/SKILL.md` 保存一份共享流程：识别当前 pair 和角色、
-完成任务后写入最新 handoff、独立复核、按要求发送和回传。它不包含任何
+完成任务后写入最新 handoff、独立研究或代码审查、按要求发送和回传。它不包含任何
 Alchemist 特定的研究条件，目标项目的规则仍由该项目提供。
 
 安装到当前用户的两个客户端：
@@ -58,9 +58,13 @@ skill 按当前角色操作，不按 Claude/Codex 推断角色。
 
 ## 交接行为
 
-Worker 完成本轮任务后，将当前结果写入 `inbox/worker-handoff.md`；peer 完成
-复核后写入 `inbox/peer-response.md`。在请求发送时才执行 `send-peer/send-back`，
-不会自行启动循环复核，也不会把 peer 的建议当成开发 gate。
+Worker 将本轮交接写入 `inbox/worker-handoff.md`。请它“发给 Peer 独立研究”时，
+使用默认的 `send-peer`。明确要求“发给 Peer 做代码审查”时，加上 `--code-review`。
+两种方式都支持 `--focus`，用法见[交接说明](SEND_PEER.md)。
+
+Peer 将带有本轮交接标识的回复写入 `inbox/peer-response.md`。只有获得发送授权才
+执行 `send-peer` 或 `send-back`。收到反馈后，Worker 先核对任务，再按原有授权处理。
+不会自行启动循环复核，也不会把 Peer 的建议当成开发 gate。
 
 Skill 采用 `skill-creator` 的按场景加载方式，将细节交给仓库已有模板和文档，
 避免把整份手册加入每次任务上下文。`solo` 和未选择 pair 的普通任务不承担交接义务。

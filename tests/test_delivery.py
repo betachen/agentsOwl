@@ -117,6 +117,26 @@ class DeliveryTests(unittest.TestCase):
                 self.assertIn("does not mean read or finished", output)
                 self.assertFalse(inbox.exists())
 
+    def test_code_review_uses_explicit_target_and_records_uncertain_outcome(self) -> None:
+        route = ROUTES[0]
+        self.fake_codex("exit 0")
+        root, _, _ = self.prepare(route, "review")
+        other = self.listen(self.root / "other.sock")
+        pty, _, error = self.send(
+            route, "review", "--target", str(other), "--code-review", "--focus", "Check retries",
+            return_value=False,
+        )
+        self.assertIn("could not confirm", error or "")
+        self.assertEqual(self.queued(), 0)
+        pty.assert_called_once()
+        target, prompt = pty.call_args.args
+        self.assertEqual(target, str(other))
+        self.assertIn("## Code review", prompt)
+        self.assertIn("Check retries", prompt)
+        [event] = self.events(root)
+        self.assertEqual(event["event"], "send-peer-unknown")
+        self.assertEqual((event["mode"], event["focus"]), ("code-review", "Check retries"))
+
     def test_naming_the_pairs_own_socket_keeps_the_codex_transport(self) -> None:
         self.fake_codex("exit 0")
         for index, route in enumerate(ROUTES):
@@ -165,6 +185,24 @@ class DeliveryTests(unittest.TestCase):
                     (route[0], "codex-queue", "submitted", THREAD, str(own)),
                 )
                 self.assertIn("does not mean read or finished", output)
+
+    def test_code_review_reaches_bound_codex_by_reference(self) -> None:
+        route = ROUTES[0]
+        root, inbox, own = self.prepare(route, "review")
+        inbox.write_text("Private handoff text", encoding="utf-8")
+        self.fake_codex(f"printf '%s' \"$5\" > '{self.root / 'prompt'}'")
+        pty, _, error = self.send(route, "review", "--code-review", "--focus", "检查重试")
+        self.assertIsNone(error)
+        pty.assert_not_called()
+        self.assertEqual(self.queued(), 1)
+        [event] = self.events(root)
+        self.assertEqual((event["target"], event["native_session_id"]), (str(own), THREAD))
+        self.assertEqual((event["mode"], event["focus"]), ("code-review", "检查重试"))
+        prompt = (self.root / "prompt").read_text(encoding="utf-8")
+        self.assertIn("## Code review", prompt)
+        self.assertIn("检查重试", prompt)
+        self.assertIn(event["artifact"], prompt)
+        self.assertNotIn("Private handoff text", prompt)
 
     def test_proven_unavailable_queue_falls_back_to_the_same_runtime_once(self) -> None:
         self.fake_codex(f"cat >&2 <<'EOF'\n{USAGE_ERROR}\nEOF\nexit 2")

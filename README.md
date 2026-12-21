@@ -5,9 +5,9 @@ AgentsOwl 是面向研究、独立认知与知识迭代的跨厂商 AI 协作工
 关键分歧作出裁决。目标是**以最小的协作成本，获得最大的独立认知收益**。
 
 **当前 CLI** 支持 Codex 与 Claude Code 组成固定的 Worker / Advisory Peer
-配对，初始化时可选任一方担任 Worker。单 Agent 任务可直接用 Solo。工具通过简短
-的交接材料传递问题和证据，用透明的 `dtach` PTY 保护原生会话，沿用 provider
-的 session ID，不复制 transcript。
+配对，初始化时可选任一方担任 Worker。向 Peer 发送交接时，默认请求独立研究，
+也可指定代码审查。单 Agent 任务可直接用 Solo。工具用透明的 `dtach` PTY
+保护原生会话，沿用 provider 的 session ID，不复制 transcript。
 
 **长期方向** 包括多种研究分工、按需隔离上下文、跨 Pair 协作拓扑和异步
 Mailbox。这些能力仍待探索。[AgentsOwl 宪法](docs/CONSTITUTION.md) 阐明了
@@ -52,7 +52,7 @@ sudo apt install dtach
 
 cd /path/to/project
 agents-owl init my-project            # 只需一次
-agents-owl session my-project worker  # 另一个终端用 peer 启动复核方
+agents-owl session my-project worker  # 另一个终端用 peer 启动协作方
 ```
 
 恢复 pair 依赖 Claude 的原生历史，而 Claude 默认会清理旧会话。需要长期保留时，在
@@ -103,20 +103,22 @@ agents-owl status                     # 不写名称时，编号选择当前项�
 `agents-owl init my-project --codex-worker`，之后仍用同一组 `session`、`i/r`、
 `send-peer/send-back` 命令。现有 pair 不会因省略开关而改变组合。
 
-worker 完成后写入 `agents-owl status my-project` 显示的
-`inbox/worker-handoff.md`，然后协调端执行：
+Worker 把本轮问题和证据写入 `agents-owl status my-project` 显示的
+`inbox/worker-handoff.md`。协调端每次选择一种发送方式，当前交接会随之归档。
 
 ```bash
-agents-owl send-peer my-project
+agents-owl send-peer my-project                # 默认独立研究
+agents-owl send-peer my-project --code-review  # 改为审查本轮代码变更
 ```
 
-peer 的输出写入 `inbox/peer-response.md`。需要把建议送回 worker 时：
+两种方式都可加 `--focus` 指定问题或范围。模式只对本次发送有效。Peer 的回复写入
+`inbox/peer-response.md`。核对任务后，按需回传给 Worker 评价。回传不会授予修改权限。
 
 ```bash
 agents-owl send-back my-project
 ```
 
-peer 不是必经步骤。无需复核时可以直接归档 worker handoff：
+无需 Peer 参与时可以直接归档 Worker 交接。
 
 ```bash
 agents-owl archive-worker my-project
@@ -150,7 +152,7 @@ agents-owl solo claude|codex [--name NAME] [--fresh]
 agents-owl status [PAIR]
 agents-owl init PAIR [--codex-worker]
 agents-owl session PAIR worker|peer [--codex-worker] [--fresh]
-agents-owl send-peer PAIR [--focus 'Review questions and requirements']
+agents-owl send-peer PAIR [--code-review] [--focus TEXT] [--target SOCKET]
 agents-owl send-back PAIR
 agents-owl archive-worker PAIR
 agents-owl archive-peer PAIR
