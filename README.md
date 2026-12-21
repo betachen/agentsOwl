@@ -1,13 +1,22 @@
 # AgentsOwl
 
-AgentsOwl 是一个 disconnect-safe 的 Codex/Claude Code 会话入口，也保留可选
-的双 AI 协作工具。它用透明的 `dtach` PTY 保护正在运行的 agent，避免 SSH 或
-终端异常断开杀死进程；同时直接沿用 provider 自己的 session ID，不
-复制 transcript，不创建另一套会话身份。
+AgentsOwl 是面向研究、独立认知与知识迭代的跨厂商 AI 协作工具。我们以 Pair
+为基本研究单元，让两个 Agent 围绕同一问题独立判断，让 Human 根据证据和
+关键分歧作出裁决。目标是**以最小的协作成本，获得最大的独立认知收益**。
 
-## 原则
+**当前 CLI** 支持 Codex 与 Claude Code 组成固定的 Worker / Advisory Peer
+配对，初始化时可选任一方担任 Worker。单 Agent 任务可直接用 Solo。工具通过简短
+的交接材料传递问题和证据，用透明的 `dtach` PTY 保护原生会话，沿用 provider
+的 session ID，不复制 transcript。
 
-- 双 AI 是可选协作方式，不是强制交叉验证 gate。
+**长期方向** 包括多种研究分工、按需隔离上下文、跨 Pair 协作拓扑和异步
+Mailbox。这些能力仍待探索。[AgentsOwl 宪法](docs/CONSTITUTION.md) 阐明了
+产品方向和本项目的研发哲学。我们鼓励通过重复实现发现契约遗漏，让反例和
+验证方法在实现更替后留存。
+
+## 当前协作与会话边界
+
+- 双 AI 是核心能力。单次任务可以跳过 peer，无需强制交叉验证。
 - 项目仓库的 `AGENTS.md`、架构文档和研究规则始终拥有更高权威。
 - peer 区分硬错误、项目约束违规、建议和未知，不用直觉否决研究假设。
 - worker 可以接受、推迟或有证据地拒绝可选建议；human-only 决策仍由

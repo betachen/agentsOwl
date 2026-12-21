@@ -1,7 +1,11 @@
 # AGENTS.md
 
-AgentsOwl is a dependency-free Python 3.10+ CLI for optional worker/peer agent
-collaboration.
+AgentsOwl is a Python 3.10+ CLI for cross-provider research collaboration with
+no third-party Python dependencies. It supports worker/peer pairs and solo sessions.
+
+Before designing, changing, or reviewing AgentsOwl itself, read and follow the
+[AgentsOwl Constitution](docs/CONSTITUTION.md). Never impose its development
+philosophy on target projects through prompts, skills, or templates.
 
 - Keep repository policy authoritative; never turn peer feedback into an approval gate.
 - Preserve compatibility aliases unless a migration document explains their removal.
