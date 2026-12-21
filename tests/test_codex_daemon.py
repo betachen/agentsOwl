@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from agents_owl.cli import codex_has_background_work, replay_idle_codex_runtime
-from agents_owl.providers import CodexProvider, codex_daemon_args
+from agents_owl.providers import codex_daemon_args
 
 
 class CodexDaemonTests(unittest.TestCase):
@@ -51,10 +51,6 @@ class CodexDaemonTests(unittest.TestCase):
     def test_codex_runs_without_the_shared_daemon(self) -> None:
         self.assertEqual(codex_daemon_args(["codex"]), ["--no-daemon"])
         self.assertEqual(codex_daemon_args(["codex"], "thread-1"), ["--no-daemon"])
-        self.assertEqual(
-            CodexProvider(["codex"]).resume_command("thread-1"),
-            ["codex", "resume", "thread-1", "--no-daemon"],
-        )
 
     def test_explicit_server_choice_is_kept(self) -> None:
         for option in ("--no-daemon", "--remote", "--remote=unix://"):

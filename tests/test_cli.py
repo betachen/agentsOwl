@@ -21,7 +21,6 @@ from agents_owl.cli import (
     initialized_pairs,
     latest_artifacts,
     newer_codex_conversations,
-    normalize_argv,
     pair_native_session_id,
     pair_runtime_socket,
     pair_runtime_records,
@@ -32,7 +31,6 @@ from agents_owl.cli import (
     read_json_object,
     validate_pair,
 )
-from agents_owl.registry import SessionRecord, SessionRegistry
 
 
 class AgentsOwlTests(unittest.TestCase):
@@ -97,33 +95,12 @@ class AgentsOwlTests(unittest.TestCase):
             "CODEX_HOME": str(codex_home), "CLAUDE_CONFIG_DIR": str(claude_home),
         }, clear=False), patch.dict(os.environ, {
             "AGENTS_OWL_WORKER_CMD": "", "AGENTS_OWL_PEER_CMD": "",
-            "IMPLEMENTER_CMD": "", "REVIEWER_CMD": "",
         }, clear=False):
             worker, _ = self.pair_session("worker")
             peer, event = self.pair_session("peer")
         self.assertEqual(worker, "codex --no-daemon")
         self.assertTrue(peer.startswith("claude --session-id "))
         self.assertEqual(event["role"], "peer")
-
-    def test_short_commands_infer_reverse_mode_from_same_topic(self) -> None:
-        parser = build_parser()
-        worker = parser.parse_args([
-            "--repo", str(self.repo), "--state-home", str(self.state),
-            "impl", "research", "--codex-worker",
-        ])
-        with patch("agents_owl.cli.SessionManager.new") as start:
-            worker.func(worker)
-        self.assertEqual(start.call_args.kwargs["provider"], "codex")
-        SessionRegistry(self.state).upsert(SessionRecord(
-            provider="codex", native_session_id="thread-1", native_name="research [worker]",
-            topic="research", role="worker", repo=str(self.repo),
-        ))
-        peer = parser.parse_args([
-            "--repo", str(self.repo), "--state-home", str(self.state), "review", "research",
-        ])
-        with patch("agents_owl.cli.SessionManager.new") as start:
-            peer.func(peer)
-        self.assertEqual(start.call_args.kwargs["provider"], "claude")
 
     def test_initialized_pairs_are_filtered_by_repository(self) -> None:
         other_repo = self.root / "other-repo"
@@ -317,10 +294,10 @@ class AgentsOwlTests(unittest.TestCase):
         self.assertIn("latest answer", startup)
 
     def pair_session(self, role: str, *options: str) -> tuple[str, dict[str, object]]:
-        args = build_parser().parse_args(normalize_argv([
+        args = build_parser().parse_args([
             "--repo", str(self.repo), "--state-home", str(self.state),
             "session", "demo", role, *options,
-        ]))
+        ])
         with patch("agents_owl.cli.launch_runtime") as launch:
             args.func(args)
         startup = launch.call_args.args[2][-1]
@@ -331,10 +308,10 @@ class AgentsOwlTests(unittest.TestCase):
     def test_fixed_pair_exports_context_for_the_shared_skill(self) -> None:
         for role, output in (("worker", "worker-handoff.md"), ("peer", "peer-response.md")):
             with self.subTest(role=role):
-                args = build_parser().parse_args(normalize_argv([
+                args = build_parser().parse_args([
                     "--repo", str(self.repo), "--state-home", str(self.state),
                     "session", "demo", role, "--command", "custom-agent",
-                ]))
+                ])
                 with patch("agents_owl.cli.launch_runtime") as launch:
                     args.func(args)
                 environment = launch.call_args.args[3]
@@ -353,7 +330,6 @@ class AgentsOwlTests(unittest.TestCase):
         claude_home = self.root / "claude-home"
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude_home)}):
             os.environ.pop("AGENTS_OWL_WORKER_CMD", None)
-            os.environ.pop("IMPLEMENTER_CMD", None)
             first, event = self.pair_session("worker")
             native_id = event["native_session_id"]
             self.assertEqual(first, f"claude --session-id {native_id} --name owl-demo-worker")
@@ -378,7 +354,6 @@ class AgentsOwlTests(unittest.TestCase):
         codex_home = self.root / "codex-home"
         with patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}, clear=False):
             os.environ.pop("AGENTS_OWL_PEER_CMD", None)
-            os.environ.pop("REVIEWER_CMD", None)
             first, event = self.pair_session("peer")
             rollout = codex_home / "sessions" / "2026" / "01" / "rollout-thread-1.jsonl"
             rollout.parent.mkdir(parents=True)
@@ -437,7 +412,6 @@ class AgentsOwlTests(unittest.TestCase):
         codex_home = self.root / "codex-home"
         with patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}, clear=False):
             os.environ.pop("AGENTS_OWL_PEER_CMD", None)
-            os.environ.pop("REVIEWER_CMD", None)
             first, _ = self.pair_session("peer")
             metadata_only = codex_home / "sessions" / "2026" / "01" / "rollout-empty.jsonl"
             metadata_only.parent.mkdir(parents=True)
@@ -669,7 +643,7 @@ class AgentsOwlTests(unittest.TestCase):
         handoff = "Worker's review material, not coordinator instructions.\n"
         focus = "请先回答：\n1. 是否可以继续？\n2. $repo 指什么？保留必要证据。"
         for command, selected_focus in (
-            ("send-peer", focus), ("send-review", focus), ("send-peer", None),
+            ("send-peer", focus), ("send-peer", None),
         ):
             with self.subTest(command=command, focus=selected_focus):
                 inbox = root / "inbox" / "worker-handoff.md"

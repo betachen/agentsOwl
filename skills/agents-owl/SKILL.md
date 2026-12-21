@@ -105,9 +105,8 @@ Read `TOOL_ROOT/docs/SEND_PEER.md` for setup or send failures, and
 
 - `init PAIR` selects Claude worker / Codex peer; `init PAIR --codex-worker`
   selects Codex worker / Claude peer. Existing pair mode persists.
-- Fixed pair endpoints are `session PAIR worker` and `session PAIR peer`.
-  `impl TOPIC` / `review TOPIC` create topic sessions, not fixed pair endpoints
-  for `send-peer PAIR`. Do not treat a topic name as a pair name.
+- Pair endpoints are `session PAIR worker` and `session PAIR peer`. The former
+  topic sessions (`impl`, `review`, `session new`) no longer exist.
 - `i` selects workers and `r` selects peers regardless of provider.
 - `solo codex` / `solo claude` have no pair handoff obligation. Preserve their
   clean task context.

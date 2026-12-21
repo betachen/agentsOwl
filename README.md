@@ -2,7 +2,7 @@
 
 AgentsOwl 是一个 disconnect-safe 的 Codex/Claude Code 会话入口，也保留可选
 的双 AI 协作工具。它用透明的 `dtach` PTY 保护正在运行的 agent，避免 SSH 或
-终端异常断开杀死进程；同时直接索引 provider 自己的 session ID 和名称，不
+终端异常断开杀死进程；同时直接沿用 provider 自己的 session ID，不
 复制 transcript，不创建另一套会话身份。
 
 ## 原则
@@ -42,30 +42,28 @@ export PATH="$HOME/workspace/agentsOwl/bin:$PATH"
 sudo apt install dtach
 
 cd /path/to/project
-agents-owl hook install-claude --retention-days 3650  # 只需一次；保留已有 settings
-agents-owl session new --provider claude --role worker --topic '实现 E-021'
+agents-owl init my-project            # 只需一次
+agents-owl session my-project worker  # 另一个终端用 peer 启动复核方
 ```
+
+恢复 pair 依赖 Claude 的原生历史，而 Claude 默认会清理旧会话。需要长期保留时，在
+`~/.claude/settings.json` 中调大 `cleanupPeriodDays`（例如 3650）。
 
 可选的单 alias 入口：
 
 ```bash
 alias ff='/path/to/agentsOwl/bin/agents-owl'
 
-ff                 # 全部会话：列表 → 选择 → action
-ff i               # worker 会话（含固定 pair）：编号选择后进入
-ff r               # peer 会话（含固定 pair）：编号选择后进入并显示最近上下文
-ff impl             # 新建 Claude worker，交互输入 topic
-ff review           # 新建 Codex peer，交互输入 topic
-ff impl 'topic'     # 也可直接给 topic
-ff review 'topic'
-ff impl 'topic' --codex-worker  # 改用 Codex worker；同 topic 的 review 自动使用 Claude
-ff solo claude     # 当前目录的独立 Claude；不需要 pair/topic
+ff                 # 当前项目全部 pair 的会话：编号选择后进入
+ff i               # 只列 worker：编号选择后进入
+ff r               # 只列 peer：编号选择后进入并显示最近上下文
+ff solo claude     # 当前目录的独立 Claude；不需要 pair
 ff solo codex      # 当前目录的独立 Codex
 ```
 
 轻量任务直接使用 `ff solo claude` 或 `ff solo codex`。它以当前目录（不是
 Git 根目录）为工作环境，不读取 `.agents-owl.json`、不注入 worker/peer
-模板、不自动恢复历史对话，也不进入协作会话索引。agent 仍读取其自身的全局
+模板、不自动恢复历史对话，也不出现在 `ff` 的会话列表中。agent 仍读取其自身的全局
 设置和当前项目适用的规则；solo 不会禁用这些规则。
 
 按 `Ctrl+\` 脱离后，在同一目录重复同一命令即可接回仍运行的 agent。
@@ -81,54 +79,21 @@ Git 根目录）为工作环境，不读取 `.agents-owl.json`、不注入 worke
 
 AgentsOwl 默认立即进入 Claude/Codex 原生 TUI。外层 `dtach` 没有窗口、状态栏
 或终端模拟层；它在 SSH/terminal 突然消失时保住 agent，也支持按 `Ctrl+\`
-主动 detach：
-
-```bash
-agents-owl session new --provider claude --role worker --topic '长任务'
-```
+主动 detach。
 
 按 `Ctrl+\` 只退出当前连接并返回 shell，agent 和正在运行的任务继续；重新
-运行 `agents-owl sessions`，选择状态为 `running` 的会话并执行 `attach`。
+运行 `ff`，选择状态为 `running` 的会话即可接回。
 如果在 provider 内正常退出（Claude `/exit`、Codex `/quit`），agent 进程与
-保护 runtime 一起结束，原生 session 历史仍由 provider 管理。
-
-一个 topic 完成后标记完成；新 topic 新开原生会话：
-
-```bash
-agents-owl sessions                 # 列表 → 编号选择 → action
-agents-owl session finish SESSION --outcome 'E-021 完成'
-agents-owl session new --provider codex --role worker --topic '实现 E-022'
-```
-
-同一 topic 需要第二视角时，启动另一个 provider/role。索引会自动建立关联：
-
-```bash
-agents-owl session new --provider codex --role peer --topic '实现 E-021'
-```
-
-Claude 的 `session_id` 由 `SessionStart` hook 回报；Codex 会话通过官方
-app-server 创建和命名。恢复始终使用原生 ID：
-
-```bash
-agents-owl session resume SESSION
-agents-owl session attach SESSION  # 只连接仍在运行的进程
-agents-owl session inspect SESSION --native  # --native 目前适用于 Codex
-agents-owl session archive SESSION
-agents-owl session unarchive SESSION
-```
-
-Codex archive/unarchive 会同步原生状态；Claude 没有对称的外部 archive API，
-所以 Claude archive 只影响 AgentsOwl 列表，不删除 provider transcript。
+保护 runtime 一起结束，原生 session 历史仍由 provider 管理；再次选择该会话会
+恢复原来的对话。
 
 ## 可选 worker/peer 交接
 
 日常操作与故障排查见 [`send-peer` 快速使用说明](docs/SEND_PEER.md)。
 
-原 v0.1 的固定 pair 命令仍兼容。例如：
-
 ```bash
 agents-owl init my-project
-agents-owl session my-project worker  # 兼容写法，等价于内部 pair-session
+agents-owl session my-project worker
 agents-owl i                          # 选择该 pair 的 worker
 agents-owl r                          # 选择该 pair 的 peer
 agents-owl status                     # 不写名称时，编号选择当前项目的 pair
@@ -178,25 +143,13 @@ agents-owl decision my-project skip-peer --note 'Low-risk local change; project 
 ## 常用命令
 
 ```text
-agents-owl sessions [--all] [--provider codex|claude] [--role worker|peer] [--json]
-agents-owl impl [TOPIC] [--name NAME] [--codex-worker]
-agents-owl review [TOPIC] [--name NAME] [--codex-worker]
-agents-owl i [--all] [--provider codex|claude] [--json]
-agents-owl r [--all] [--provider codex|claude] [--json]
-agents-owl session new --provider PROVIDER --role ROLE --topic TOPIC [--name NAME]
-agents-owl session resume [SESSION]
-agents-owl session attach [SESSION]
-agents-owl session finish [SESSION] [--outcome TEXT]
-agents-owl session rename SESSION NAME
-agents-owl session inspect [SESSION] [--native]
-agents-owl session archive [SESSION]
-agents-owl session unarchive [SESSION]
-agents-owl hook install-claude
-
-agents-owl solo claude|codex [--name NAME]
+agents-owl [sessions] [--provider codex|claude] [--role worker|peer] [--global] [--no-select]
+agents-owl i [--provider codex|claude] [--global]
+agents-owl r [--provider codex|claude] [--global]
+agents-owl solo claude|codex [--name NAME] [--fresh]
 agents-owl status [PAIR]
 agents-owl init PAIR [--codex-worker]
-agents-owl session PAIR worker|peer [--codex-worker]
+agents-owl session PAIR worker|peer [--codex-worker] [--fresh] [--command CMD]
 agents-owl send-peer PAIR [--focus 'Review questions and requirements']
 agents-owl send-back PAIR
 agents-owl archive-worker PAIR
@@ -206,8 +159,8 @@ agents-owl show-latest PAIR [--kind worker|peer]
 agents-owl decision PAIR accept|revise|reject|fork|skip-peer [--note TEXT]
 ```
 
-旧名称 `send-review`、`archive-implementer`、`archive-review` 仍是兼容别名，
-但新文档统一使用 worker/peer，避免把 advisory peer 误解为强制审批者。
+topic 会话（`impl`、`review`、`session new` 等）和旧别名（`send-review` 等）已移除，
+对应的新用法见 [迁移说明](docs/MIGRATION.md)。
 
 全局选项必须放在子命令之前：
 
@@ -222,8 +175,6 @@ AGENTS_OWL_REPO
 AGENTS_OWL_STATE_HOME
 AGENTS_OWL_WORKER_CMD
 AGENTS_OWL_PEER_CMD
-AGENTS_OWL_CODEX_CMD
-AGENTS_OWL_CLAUDE_CMD
 AGENTS_OWL_DTACH_CMD
 ```
 

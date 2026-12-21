@@ -21,43 +21,21 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-from .providers import ProviderError, codex_daemon_args
-from .registry import RegistryError, SessionRecord
+from .providers import codex_daemon_args
 from .session_manager import (
-    SessionManager,
     SessionManagerError,
     _atomic_json_write,
     attach_runtime,
-    handle_claude_hook,
     inject_runtime,
-    install_claude_hooks,
     launch_runtime,
     make_runtime_socket,
-    runtime_lifecycle,
     runtime_state,
 )
 
 
 PAIR_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
-ROLE_ALIASES = {
-    "worker": "worker",
-    "impl": "worker",
-    "implementer": "worker",
-    "peer": "peer",
-    "review": "peer",
-    "reviewer": "peer",
-}
-KIND_ALIASES = {
-    "worker": "worker-handoff",
-    "worker-handoff": "worker-handoff",
-    "implementer": "worker-handoff",
-    "implementer-done": "worker-handoff",
-    "peer": "peer-response",
-    "peer-response": "peer-response",
-    "review": "peer-response",
-    "reviewer": "peer-response",
-    "reviewer-done": "peer-response",
-}
+ROLES = ("worker", "peer")
+ARTIFACT_KINDS = {"worker": "worker-handoff", "peer": "peer-response"}
 DECISIONS = {"accept", "revise", "reject", "fork", "skip-peer"}
 
 
@@ -75,7 +53,7 @@ def role_provider(role: str, worker_provider: str) -> str:
 
 @dataclass(frozen=True)
 class PairRuntimeRecord:
-    """A fixed pair runtime exposed alongside indexed topic sessions."""
+    """One role of a pair and its protected runtime."""
 
     pair: str
     role: str
@@ -261,7 +239,7 @@ def pair_runtime_records(
     role: str | None,
 ) -> list[PairRuntimeRecord]:
     records: list[PairRuntimeRecord] = []
-    roles = (role,) if role else ("worker", "peer")
+    roles = (role,) if role else ROLES
     for pair, pair_repo in initialized_pairs(state_home, repo):
         worker_provider = pair_worker_provider(state_home, pair)
         for selected_role in roles:
@@ -360,17 +338,16 @@ def policy_text(repo: Path, metadata: dict[str, Any]) -> str:
 
 
 def session_name(pair: str, role: str) -> str:
-    return f"owl-{validate_pair(pair)}-{ROLE_ALIASES[role]}"
+    return f"owl-{validate_pair(pair)}-{role}"
 
 
 def pair_runtime_socket(state_home: Path, repo: Path, pair: str, role: str) -> Path:
-    normalized_role = ROLE_ALIASES[role]
     return make_runtime_socket(
         state_home,
         repo,
         pair,
-        normalized_role,
-        discriminator=f"pair:{validate_pair(pair)}:{normalized_role}",
+        role,
+        discriminator=f"pair:{validate_pair(pair)}:{role}",
     )
 
 
@@ -384,15 +361,14 @@ def pair_native_session_binding(state_home: Path, pair: str, role: str) -> tuple
     if not path.is_file():
         return None
     bindings = read_json_object(path, "native session bindings")
-    value = bindings.get(ROLE_ALIASES[role])
+    value = bindings.get(role)
     if not isinstance(value, dict):
         return None
     provider, native_id = value.get("provider"), value.get("native_session_id")
     if provider not in {"claude", "codex"}:
         return None
-    key = ROLE_ALIASES[role]
     if isinstance(native_id, str) and native_id:
-        if native_session_owned_elsewhere(path, key, provider, native_id):
+        if native_session_owned_elsewhere(path, role, provider, native_id):
             return None
         return provider, native_id
     baseline = value.get("pending_rollout_ids")
@@ -406,12 +382,12 @@ def pair_native_session_binding(state_home: Path, pair: str, role: str) -> tuple
         return None
     candidates = {
         candidate for candidate in codex_rollout_ids(Path(repo_value), require_turn=True) - set(baseline)
-        if not native_session_owned_elsewhere(path, key, provider, candidate)
+        if not native_session_owned_elsewhere(path, role, provider, candidate)
     }
     if len(candidates) != 1:
         return None
     native_id = candidates.pop()
-    bindings[key] = {"provider": "codex", "native_session_id": native_id, "created_at": now_iso()}
+    bindings[role] = {"provider": "codex", "native_session_id": native_id, "created_at": now_iso()}
     _atomic_json_write(path, bindings)
     return provider, native_id
 
@@ -689,16 +665,15 @@ def command_session(args: argparse.Namespace) -> None:
         repo, state_home, args.pair,
         worker_provider="codex" if getattr(args, "codex_worker", False) else None,
     )
-    role = ROLE_ALIASES[args.role]
+    role = args.role
     session = session_name(args.pair, role)
     runtime_socket = pair_runtime_socket(state_home, repo, args.pair, role)
     if runtime_state(str(runtime_socket)) == "running":
         attach_runtime(str(runtime_socket))
         return
     default_cmd = role_provider(role, pair_worker_provider(state_home, args.pair))
-    legacy_env = "IMPLEMENTER_CMD" if role == "worker" else "REVIEWER_CMD"
     owl_env = "AGENTS_OWL_WORKER_CMD" if role == "worker" else "AGENTS_OWL_PEER_CMD"
-    agent_cmd = args.command or os.environ.get(owl_env) or os.environ.get(legacy_env) or default_cmd
+    agent_cmd = args.command or os.environ.get(owl_env) or default_cmd
     extra, native_id, resumed = native_session_args(
         root / "native-sessions.json", role, repo, session, agent_cmd,
         fresh=getattr(args, "fresh", False),
@@ -888,20 +863,6 @@ def native_session_owned_elsewhere(path: Path, key: str, provider: str, native_s
                 and binding.get("native_session_id") == native_session_id
             ):
                 return True
-    registry_path = state_home / "sessions/index.json"
-    if registry_path.is_file():
-        try:
-            registry = json.loads(registry_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            registry = {}
-        records = registry.get("sessions", []) if isinstance(registry, dict) else []
-        if isinstance(records, list) and any(
-            isinstance(record, dict)
-            and record.get("provider") == provider
-            and record.get("native_session_id") == native_session_id
-            for record in records
-        ):
-            return True
     return False
 
 
@@ -1336,10 +1297,7 @@ def command_solo(args: argparse.Namespace) -> None:
     print("Ctrl+\\ to detach; repeat this command to reconnect.", flush=True)
     # Do not inherit managed-session hooks/roles or collaboration context. The
     # normal provider executable handles its own settings and project rules.
-    inherited_context = tuple(
-        key for key in os.environ
-        if key.startswith("AGENTS_OWL_") or key in {"IMPLEMENTER_CMD", "REVIEWER_CMD"}
-    )
+    inherited_context = tuple(key for key in os.environ if key.startswith("AGENTS_OWL_"))
     launch_runtime(
         runtime_socket, repo, [args.provider, *extra], {"PWD": str(repo)},
         remove_environment=inherited_context,
@@ -1459,25 +1417,13 @@ def command_artifacts(args: argparse.Namespace) -> None:
 def command_show_latest(args: argparse.Namespace) -> None:
     repo, state_home = context(args)
     root, _ = require_pair(repo, state_home, args.pair)
-    kind = KIND_ALIASES.get(args.kind) if args.kind else None
+    kind = ARTIFACT_KINDS[args.kind] if args.kind else None
     files = latest_artifacts(root, kind=kind, limit=1)
     if not files:
         raise SystemExit("error: no matching archived artifact")
     path = files[0]
     print(f"--- {path} ---")
     print(path.read_text(encoding="utf-8"), end="")
-
-
-def session_manager(args: argparse.Namespace) -> SessionManager:
-    repo, state_home = context(args)
-    return SessionManager(repo, state_home)
-
-
-def record_value(record: SessionRecord) -> dict[str, Any]:
-    value = record.to_dict()
-    value["key"] = record.key
-    value["runtime_lifecycle"] = runtime_lifecycle(record)
-    return value
 
 
 def print_session_row(row: str, state: str) -> None:
@@ -1494,55 +1440,25 @@ def print_session_row(row: str, state: str) -> None:
         print(row)
 
 
-def print_session_table(records: list[SessionRecord]) -> list[SessionRecord]:
+def print_pair_table(records: list[PairRuntimeRecord]) -> list[PairRuntimeRecord]:
     if not records:
-        print("no managed sessions")
-        return []
-    rows = [(record, runtime_lifecycle(record)) for record in records]
-    rows.sort(key=lambda row: row[1] != "running")
-    print(f"{'#':>3}  {'state':<10} {'provider':<7} {'role':<6} {'topic':<28} name")
-    for index, (record, state) in enumerate(rows, 1):
-        topic = record.topic if len(record.topic) <= 28 else f"{record.topic[:27]}…"
-        print_session_row(
-            f"{index:>3}  {state:<10} {record.provider:<7} "
-            f"{record.role:<6} {topic:<28} {record.native_name}",
-            state,
-        )
-    return [record for record, _ in rows]
-
-
-def print_openable_session_table(
-    records: list[SessionRecord], pair_records: list[PairRuntimeRecord]
-) -> list[SessionRecord | PairRuntimeRecord]:
-    if not records and not pair_records:
         print("no sessions")
         return []
     # Snapshot states once: the displayed numbering must remain valid even if
     # a runtime exits while the user is choosing. Python's sort is stable.
-    rows = [(record, runtime_lifecycle(record)) for record in records]
-    rows.extend((record, record.state) for record in pair_records)
+    rows = [(record, record.state) for record in records]
     rows.sort(key=lambda row: row[1] != "running")
-    print(f"{'#':>3}  {'state':<10} {'kind':<7} {'provider':<7} {'role':<6} {'topic/pair':<28} name")
+    print(f"{'#':>3}  {'state':<10} {'provider':<8} {'role':<6} {'pair':<28} name")
     for index, (record, state) in enumerate(rows, 1):
-        is_pair = isinstance(record, PairRuntimeRecord)
-        name = record.pair if is_pair else record.topic
-        name = name if len(name) <= 28 else f"{name[:27]}…"
-        kind = "pair" if is_pair else "topic"
+        pair = record.pair if len(record.pair) <= 28 else f"{record.pair[:27]}…"
         print_session_row(
-            f"{index:>3}  {state:<10} {kind:<7} {record.provider:<7} "
-            f"{record.role:<6} {name:<28} {record.native_name}",
+            f"{index:>3}  {state:<10} {record.provider:<8} {record.role:<6} {pair:<28} {record.native_name}",
             state,
         )
     return [record for record, _ in rows]
 
 
-def choose_openable_session(
-    choices: list[SessionRecord | PairRuntimeRecord],
-) -> SessionRecord | PairRuntimeRecord:
-    if not choices:
-        raise SessionManagerError("no matching sessions")
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise SessionManagerError("a session selector is required outside an interactive terminal")
+def choose_pair_session(choices: list[PairRuntimeRecord]) -> PairRuntimeRecord:
     choice = input(f"Open [1-{len(choices)}, q]: ").strip()
     if choice.lower() == "q":
         raise SystemExit(0)
@@ -1555,280 +1471,47 @@ def choose_openable_session(
     return choices[index - 1]
 
 
-def choose_record(
-    records: list[SessionRecord], prompt: str = "Select session", *, show_table: bool = True
-) -> SessionRecord:
-    if not records:
-        raise SessionManagerError("no matching managed sessions")
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise SessionManagerError("a session selector is required outside an interactive terminal")
-    if show_table:
-        records = print_session_table(records)
-    choice = input(f"{prompt} [1-{len(records)}, q]: ").strip()
-    if choice.lower() == "q":
-        raise SystemExit(0)
-    try:
-        index = int(choice)
-    except ValueError as exc:
-        raise SessionManagerError(f"invalid selection: {choice}") from exc
-    if index < 1 or index > len(records):
-        raise SessionManagerError(f"selection out of range: {index}")
-    return records[index - 1]
-
-
-def resolve_managed_session(
-    manager: SessionManager,
-    selector: str | None,
-    *,
-    include_archived: bool = True,
-) -> SessionRecord:
-    if selector:
-        return manager.registry.resolve(
-            selector,
-            repo=manager.repo,
-            include_archived=include_archived,
-        )
-    records = manager.registry.find(repo=manager.repo, include_archived=include_archived)
-    return choose_record(records)
-
-
 def command_sessions(args: argparse.Namespace) -> None:
-    manager = session_manager(args)
-    repo_filter = None if args.global_scope else manager.repo
-    records = manager.registry.find(
-        repo=repo_filter,
+    repo, state_home = context(args)
+    choices = print_pair_table(pair_runtime_records(
+        state_home,
+        repo=None if args.global_scope else repo,
         provider=args.provider,
         role=args.role,
-        include_archived=args.all,
-    )
-    if args.json:
-        print(json.dumps([record_value(record) for record in records], ensure_ascii=False, indent=2))
+    ))
+    if args.no_select or not choices or not (sys.stdin.isatty() and sys.stdout.isatty()):
         return
-    fixed_pairs = pair_runtime_records(
-        manager.state_home,
-        repo=repo_filter,
-        provider=args.provider,
-        role=args.role,
-    )
-    choices = print_openable_session_table(records, fixed_pairs)
-    if args.no_select or (not records and not fixed_pairs) or not (
-        sys.stdin.isatty() and sys.stdout.isatty()
-    ):
-        return
-    selected = choose_openable_session(choices)
-    if isinstance(selected, PairRuntimeRecord):
-        if selected.state == "running":
-            if selected.provider == "codex":
-                native_id = pair_native_session_id(manager.state_home, selected.pair, selected.role)
-                bindings = pair_root(manager.state_home, selected.pair) / "native-sessions.json"
-                if native_id and codex_can_replay(
-                    bindings, selected.role, selected.repo, native_id
-                ) and replay_idle_codex_runtime(selected.runtime_socket):
-                    print("replaying recent Codex transcript", flush=True)
-                    command_session(
-                        argparse.Namespace(
-                            repo=str(selected.repo),
-                            state_home=str(manager.state_home),
-                            pair=selected.pair,
-                            role=selected.role,
-                            command=None,
-                            fresh=False,
-                            recent_context=True,
-                        )
-                    )
-                    return
-                # A live runtime is already showing the native Codex TUI.  Do
-                # not inject Ctrl+T here: that opens the transcript browser
-                # and leaves ff r in a view that requires q to return.
-                attach_runtime(selected.runtime_socket)
-            else:
-                attach_runtime(selected.runtime_socket)
+    selected = choose_pair_session(choices)
+    if selected.state == "running":
+        native_id = (
+            pair_native_session_id(state_home, selected.pair, selected.role)
+            if selected.provider == "codex" else None
+        )
+        bindings = pair_root(state_home, selected.pair) / "native-sessions.json"
+        if not (
+            native_id
+            and codex_can_replay(bindings, selected.role, selected.repo, native_id)
+            and replay_idle_codex_runtime(selected.runtime_socket)
+        ):
+            # A live runtime is already showing the native TUI. Do not inject
+            # Ctrl+T into Codex here: that opens the transcript browser and
+            # leaves the user in a view that requires q to return.
+            attach_runtime(selected.runtime_socket)
             return
-        print(f"opening fixed pair {selected.pair} {selected.role}", flush=True)
-        command_session(
-            argparse.Namespace(
-                repo=str(selected.repo),
-                state_home=str(manager.state_home),
-                pair=selected.pair,
-                role=selected.role,
-                command=None,
-                fresh=False,
-                recent_context=True,
-            )
-        )
-        return
-    state = runtime_lifecycle(selected)
-    actions = ["attach"] if state == "running" else []
-    if selected.lifecycle == "archived":
-        actions.extend(["unarchive", "inspect"])
+        print("replaying recent Codex transcript", flush=True)
     else:
-        if state != "running":
-            actions.append("resume")
-            actions.extend(["inspect", "finish", "rename", "archive"])
-        else:
-            actions.extend(["inspect", "rename"])
-    actions = list(dict.fromkeys(actions))
-    print("  ".join(f"{index}. {action}" for index, action in enumerate(actions, 1)))
-    choice = input("Action [number, q]: ").strip()
-    if choice.lower() == "q":
-        return
-    try:
-        action_index = int(choice)
-    except ValueError as exc:
-        raise SessionManagerError(f"invalid action: {choice}") from exc
-    if action_index < 1 or action_index > len(actions):
-        raise SessionManagerError(f"invalid action: {choice}")
-    action = actions[action_index - 1]
-    if action == "attach":
-        if not selected.runtime_socket:
-            raise SessionManagerError("session has no protected runtime")
-        if selected.provider == "codex":
-            # A topic is tied to one native session, so never restart a TUI
-            # that may have moved on to another one.
-            if codex_rollout_is_idle(selected.native_session_id) and not newer_codex_conversations(
-                manager.registry.path, selected.key, Path(selected.repo), selected.native_session_id
-            ) and replay_idle_codex_runtime(selected.runtime_socket):
-                print("replaying recent Codex transcript", flush=True)
-                manager.resume(selected)
-                return
-            # A live runtime is already showing the native Codex TUI.  Do not
-            # inject Ctrl+T here; attach directly and preserve the active view.
-            attach_runtime(selected.runtime_socket)
-        else:
-            attach_runtime(selected.runtime_socket)
-    if action == "resume":
-        print(f"resuming {selected.key} with disconnect protection", flush=True)
-        manager.resume(selected)
-    if action == "inspect":
-        print(json.dumps(record_value(selected), ensure_ascii=False, indent=2))
-    if action == "finish":
-        outcome = input("Outcome (optional): ").strip()
-        manager.finish(selected, outcome=outcome)
-        print(f"completed {selected.key}")
-    if action == "rename":
-        name = input("New native name: ").strip()
-        renamed = manager.rename(selected, name)
-        print(f"renamed {renamed.key} -> {renamed.native_name}")
-    if action == "archive":
-        archived = manager.archive(selected)
-        print(f"archived {archived.key}")
-    if action == "unarchive":
-        restored = manager.unarchive(selected)
-        print(f"unarchived {restored.key}")
-
-
-def required_or_prompt(value: str | None, label: str) -> str:
-    if value:
-        return value
-    if sys.stdin.isatty() and sys.stdout.isatty():
-        result = input(f"{label}: ").strip()
-        if result:
-            return result
-    raise SessionManagerError(f"{label.lower()} is required")
-
-
-def topic_worker_provider(manager: SessionManager, topic: str, *, codex_worker: bool) -> str:
-    """Keep short-command sessions with the same topic in one provider mode."""
-
-    modes = {
-        record.provider if record.role == "worker" else role_provider("peer", record.provider)
-        for record in manager.registry.find(repo=manager.repo, include_archived=True)
-        if record.topic == topic
-    }
-    if len(modes) > 1:
-        raise SessionManagerError(f"topic {topic!r} has conflicting provider combinations")
-    if codex_worker and modes and modes != {"codex"}:
-        raise SessionManagerError(f"topic {topic!r} already uses a Claude worker")
-    return "codex" if codex_worker else next(iter(modes), "claude")
-
-
-def command_session_new(args: argparse.Namespace) -> None:
-    manager = session_manager(args)
-    topic = required_or_prompt(args.topic, "Topic")
-    role = required_or_prompt(args.role, "Role (worker/peer)")
-    if args.command_name in {"impl", "review"}:
-        mode = topic_worker_provider(
-            manager, topic, codex_worker=getattr(args, "codex_worker", False)
+        print(f"opening pair {selected.pair} {selected.role}", flush=True)
+    command_session(
+        argparse.Namespace(
+            repo=str(selected.repo),
+            state_home=str(state_home),
+            pair=selected.pair,
+            role=selected.role,
+            command=None,
+            fresh=False,
+            recent_context=True,
         )
-        provider = role_provider(role, mode)
-    else:
-        provider = required_or_prompt(args.provider, "Provider (codex/claude)")
-    print(f"starting protected {provider} {role} session", flush=True)
-    manager.new(
-        provider=provider,
-        topic=topic,
-        role=role,
-        native_name=args.name,
     )
-
-
-def command_session_resume(args: argparse.Namespace) -> None:
-    manager = session_manager(args)
-    record = resolve_managed_session(manager, args.selector, include_archived=False)
-    print(f"opening {record.key} with disconnect protection", flush=True)
-    manager.resume(record)
-
-
-def command_session_attach(args: argparse.Namespace) -> None:
-    manager = session_manager(args)
-    record = resolve_managed_session(manager, args.selector, include_archived=False)
-    if not record.runtime_socket:
-        raise SessionManagerError("session has no protected runtime")
-    attach_runtime(record.runtime_socket)
-
-
-def command_session_finish(args: argparse.Namespace) -> None:
-    manager = session_manager(args)
-    record = resolve_managed_session(manager, args.selector, include_archived=False)
-    completed = manager.finish(record, outcome=args.outcome)
-    print(f"completed {completed.key}")
-
-
-def command_session_rename(args: argparse.Namespace) -> None:
-    manager = session_manager(args)
-    record = resolve_managed_session(manager, args.selector)
-    renamed = manager.rename(record, args.name)
-    print(f"renamed {renamed.key} -> {renamed.native_name}")
-
-
-def command_session_inspect(args: argparse.Namespace) -> None:
-    manager = session_manager(args)
-    record = resolve_managed_session(manager, args.selector)
-    value = record_value(record)
-    if args.native and record.provider == "codex":
-        value["native"] = manager.codex.read(record.native_session_id)
-    print(json.dumps(value, ensure_ascii=False, indent=2))
-
-
-def command_session_archive(args: argparse.Namespace) -> None:
-    manager = session_manager(args)
-    record = resolve_managed_session(manager, args.selector, include_archived=False)
-    archived = manager.archive(record)
-    qualifier = "native + index" if record.provider == "codex" else "index view"
-    print(f"archived {archived.key} ({qualifier})")
-
-
-def command_session_unarchive(args: argparse.Namespace) -> None:
-    manager = session_manager(args)
-    record = resolve_managed_session(manager, args.selector)
-    restored = manager.unarchive(record)
-    print(f"unarchived {restored.key}")
-
-
-def command_hook_claude(args: argparse.Namespace) -> None:
-    try:
-        payload = json.load(sys.stdin)
-    except json.JSONDecodeError as exc:
-        raise SessionManagerError(f"invalid Claude hook payload: {exc}") from exc
-    if not isinstance(payload, dict):
-        raise SessionManagerError("Claude hook payload must be a JSON object")
-    handle_claude_hook(payload, dict(os.environ))
-
-
-def command_hook_install_claude(args: argparse.Namespace) -> None:
-    settings = Path(args.settings).expanduser().resolve()
-    changed = install_claude_hooks(settings, retention_days=args.retention_days)
-    print(f"{'installed' if changed else 'already installed'} Claude session hooks: {settings}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1850,18 +1533,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     solo.set_defaults(func=command_solo)
 
-    impl = sub.add_parser("impl", help="start a worker session (Claude by default)")
-    impl.add_argument("topic", nargs="?")
-    impl.add_argument("--name", help="provider-native session name")
-    impl.add_argument("--codex-worker", action="store_true", help="use Codex worker and Claude peer for this topic")
-    impl.set_defaults(func=command_session_new, provider="claude", role="worker")
-
-    review = sub.add_parser("review", help="start a peer session (Codex by default)")
-    review.add_argument("topic", nargs="?")
-    review.add_argument("--name", help="provider-native session name")
-    review.add_argument("--codex-worker", action="store_true", help="use Codex worker and Claude peer for this topic")
-    review.set_defaults(func=command_session_new, provider="codex", role="peer")
-
     workers = sub.add_parser("i", help="list and select worker sessions")
     add_session_list_arguments(workers)
     workers.set_defaults(func=command_sessions, role="worker")
@@ -1879,98 +1550,35 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("pair", nargs="?", help="pair name; omit to choose interactively")
     status.set_defaults(func=command_status)
 
-    sessions = sub.add_parser("sessions", help="list and select native Codex/Claude sessions")
+    sessions = sub.add_parser("sessions", help="list and select sessions of all pairs; the default command")
     add_session_list_arguments(sessions, include_role=True)
     sessions.set_defaults(func=command_sessions)
 
-    managed_session = sub.add_parser("session", help="manage provider-native sessions")
-    managed_sub = managed_session.add_subparsers(dest="session_action", required=True)
-
-    managed_new = managed_sub.add_parser("new", help="start a named native session")
-    managed_new.add_argument("--provider", choices=("codex", "claude"))
-    managed_new.add_argument("--topic")
-    managed_new.add_argument("--role", choices=("worker", "peer"))
-    managed_new.add_argument("--name", help="provider-native session name")
-    managed_new.set_defaults(func=command_session_new)
-
-    managed_resume = managed_sub.add_parser("resume", help="resume by native id, name, or index key")
-    managed_resume.add_argument("selector", nargs="?")
-    managed_resume.set_defaults(func=command_session_resume)
-
-    managed_attach = managed_sub.add_parser("attach", help="attach to a still-running protected session")
-    managed_attach.add_argument("selector", nargs="?")
-    managed_attach.set_defaults(func=command_session_attach)
-
-    managed_finish = managed_sub.add_parser("finish", help="mark a topic session completed")
-    managed_finish.add_argument("selector", nargs="?")
-    managed_finish.add_argument("--outcome", default="")
-    managed_finish.set_defaults(func=command_session_finish)
-
-    managed_rename = managed_sub.add_parser("rename", help="rename the provider-native session")
-    managed_rename.add_argument("selector")
-    managed_rename.add_argument("name")
-    managed_rename.set_defaults(func=command_session_rename)
-
-    managed_inspect = managed_sub.add_parser("inspect", help="show indexed session metadata")
-    managed_inspect.add_argument("selector", nargs="?")
-    managed_inspect.add_argument("--native", action="store_true", help="also read Codex native metadata")
-    managed_inspect.set_defaults(func=command_session_inspect)
-
-    managed_archive = managed_sub.add_parser("archive", help="hide a session and archive Codex natively")
-    managed_archive.add_argument("selector", nargs="?")
-    managed_archive.set_defaults(func=command_session_archive)
-
-    managed_unarchive = managed_sub.add_parser("unarchive", help="restore an archived session")
-    managed_unarchive.add_argument("selector", nargs="?")
-    managed_unarchive.set_defaults(func=command_session_unarchive)
-
-    legacy_session = sub.add_parser(
-        "pair-session",
-        help="compatibility command: create or attach a fixed protected worker/peer session",
-    )
-    legacy_session.add_argument("pair")
-    legacy_session.add_argument("role", choices=sorted(ROLE_ALIASES))
-    legacy_session.add_argument("--codex-worker", action="store_true", help="use Codex worker and Claude peer for a new pair")
-    legacy_session.add_argument("--command", help="agent command; defaults to claude for worker and codex for peer")
-    legacy_session.add_argument(
+    session = sub.add_parser("session", help="create, resume or attach one role of a pair")
+    session.add_argument("pair")
+    session.add_argument("role", choices=ROLES)
+    session.add_argument("--codex-worker", action="store_true", help="use Codex worker and Claude peer for a new pair")
+    session.add_argument("--command", help="agent command; defaults to the pair's provider for this role")
+    session.add_argument(
         "--fresh",
         action="store_true",
         help="start a new provider conversation instead of resuming the pair role's previous one",
     )
-    legacy_session.set_defaults(func=command_session)
+    session.set_defaults(func=command_session)
 
-    hook = sub.add_parser("hook", help="Claude lifecycle hook integration")
-    hook_sub = hook.add_subparsers(dest="hook_action", required=True)
-    hook_claude = hook_sub.add_parser("claude", help=argparse.SUPPRESS)
-    hook_claude.set_defaults(func=command_hook_claude)
-    hook_install = hook_sub.add_parser("install-claude", help="install Claude lifecycle hooks")
-    hook_install.add_argument("--settings", default=str(Path.home() / ".claude" / "settings.json"))
-    hook_install.add_argument(
-        "--retention-days",
-        type=int,
-        help="also set Claude cleanupPeriodDays; use 3650 for long-lived history",
-    )
-    hook_install.set_defaults(func=command_hook_install_claude)
-
-    for command_name in ("send-peer", "send-review"):
-        send_peer = sub.add_parser(command_name, help="archive worker handoff and request optional peer feedback")
-        send_peer.add_argument("pair")
-        send_peer.add_argument("--target", help="runtime socket; defaults to the pair peer runtime")
-        send_peer.add_argument("--focus", help="review questions or requirements; answer these before generic findings")
-        send_peer.set_defaults(func=command_send_peer)
+    send_peer = sub.add_parser("send-peer", help="archive worker handoff and request optional peer feedback")
+    send_peer.add_argument("pair")
+    send_peer.add_argument("--target", help="runtime socket; defaults to the pair peer runtime")
+    send_peer.add_argument("--focus", help="review questions or requirements; answer these before generic findings")
+    send_peer.set_defaults(func=command_send_peer)
 
     send_back = sub.add_parser("send-back", help="archive peer response and send bounded feedback to worker")
     send_back.add_argument("pair")
     send_back.add_argument("--target", help="runtime socket; defaults to the pair worker runtime")
     send_back.set_defaults(func=command_send_back)
 
-    for command_name, kind in (
-        ("archive-worker", "worker-handoff"),
-        ("archive-implementer", "worker-handoff"),
-        ("archive-peer", "peer-response"),
-        ("archive-review", "peer-response"),
-    ):
-        archive = sub.add_parser(command_name, help=f"move inbox/{kind}.md into timestamped artifacts")
+    for role, kind in ARTIFACT_KINDS.items():
+        archive = sub.add_parser(f"archive-{role}", help=f"move inbox/{kind}.md into timestamped artifacts")
         archive.add_argument("pair")
         archive.set_defaults(func=lambda args, selected=kind: command_archive(args, selected))
 
@@ -1986,7 +1594,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     latest = sub.add_parser("show-latest", help="print the newest archived artifact")
     latest.add_argument("pair")
-    latest.add_argument("--kind", choices=sorted(KIND_ALIASES))
+    latest.add_argument("--kind", choices=sorted(ARTIFACT_KINDS))
     latest.set_defaults(func=command_show_latest)
     return parser
 
@@ -1994,41 +1602,18 @@ def build_parser() -> argparse.ArgumentParser:
 def add_session_list_arguments(parser: argparse.ArgumentParser, *, include_role: bool = False) -> None:
     parser.add_argument("--provider", choices=("codex", "claude"))
     if include_role:
-        parser.add_argument("--role", choices=("worker", "peer"))
-    parser.add_argument("--all", action="store_true", help="include archived sessions")
+        parser.add_argument("--role", choices=ROLES)
     parser.add_argument("--global", dest="global_scope", action="store_true", help="include all repositories")
-    parser.add_argument("--json", action="store_true")
     parser.add_argument("--no-select", action="store_true", help="only print the list")
-
-
-SESSION_ACTIONS = {"new", "resume", "attach", "finish", "rename", "inspect", "archive", "unarchive"}
-
-
-def normalize_argv(argv: list[str]) -> list[str]:
-    """Preserve the v0.1 `session PAIR ROLE` spelling."""
-    result = list(argv)
-    if not result:
-        return ["sessions"]
-    try:
-        index = result.index("session")
-    except ValueError:
-        return result
-    if (
-        index + 1 < len(result)
-        and not result[index + 1].startswith("-")
-        and result[index + 1] not in SESSION_ACTIONS
-    ):
-        result[index] = "pair-session"
-    return result
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     selected_argv = sys.argv[1:] if argv is None else argv
-    args = parser.parse_args(normalize_argv(selected_argv))
+    args = parser.parse_args(selected_argv or ["sessions"])
     try:
         args.func(args)
-    except (ProviderError, RegistryError, SessionManagerError) as exc:
+    except SessionManagerError as exc:
         parser.error(str(exc))
     return 0
 

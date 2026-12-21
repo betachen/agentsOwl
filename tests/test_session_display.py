@@ -6,19 +6,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agents_owl.cli import (
-    PairRuntimeRecord, choose_openable_session, choose_record,
-    print_openable_session_table, print_session_table,
-)
-from agents_owl.registry import SessionRecord
+from agents_owl.cli import PairRuntimeRecord, choose_pair_session, print_pair_table
 
 
 class SessionDisplayTests(unittest.TestCase):
-    def render(self, *, combined: bool, tty: bool = True, **environment: str) -> str:
-        records = [
-            SessionRecord("codex", "live", "live worker", "live", "worker", "/repo"),
-            SessionRecord("claude", "old", "old worker", "old", "worker", "/repo"),
-        ]
+    def render(self, *, tty: bool = True, **environment: str) -> str:
         pairs = [
             PairRuntimeRecord("live-pair", "peer", Path("/repo"), "live.sock", "claude"),
             PairRuntimeRecord("old-pair", "peer", Path("/repo"), "old.sock", "codex"),
@@ -27,73 +19,46 @@ class SessionDisplayTests(unittest.TestCase):
         with patch.dict(os.environ, {"TERM": "xterm-256color", "NO_COLOR": "", **environment}), patch(
             "agents_owl.cli.sys.stdout", output,
         ), patch.object(output, "isatty", return_value=tty), patch(
-            "agents_owl.cli.runtime_lifecycle", side_effect=["running", "exited"],
-        ), patch("agents_owl.cli.runtime_state", side_effect=["running", "orphaned"]):
-            if combined:
-                print_openable_session_table(records, pairs)
-            else:
-                print_session_table(records)
+            "agents_owl.cli.runtime_state", side_effect=["running", "orphaned"],
+        ):
+            print_pair_table(pairs)
         return output.getvalue()
 
-    def test_all_running_rows_are_highlighted_without_changing_text(self) -> None:
-        for combined in (False, True):
-            with self.subTest(combined=combined):
-                colored = self.render(combined=combined)
-                plain = self.render(combined=combined, tty=False)
-                self.assertEqual(colored.count("\033[1;32m"), 2 if combined else 1)
-                self.assertEqual(colored.replace("\033[1;32m", "").replace("\033[0m", ""), plain)
-                for row in colored.splitlines():
-                    self.assertEqual(row.startswith("\033[1;32m"), "running" in row)
-                    self.assertEqual(row.endswith("\033[0m"), "running" in row)
+    def test_running_rows_are_highlighted_without_changing_text(self) -> None:
+        colored, plain = self.render(), self.render(tty=False)
+        self.assertEqual(colored.count("\033[1;32m"), 1)
+        self.assertEqual(colored.replace("\033[1;32m", "").replace("\033[0m", ""), plain)
+        for row in colored.splitlines():
+            self.assertEqual(row.startswith("\033[1;32m"), "running" in row)
+            self.assertEqual(row.endswith("\033[0m"), "running" in row)
 
-    def test_redirected_output_is_plain_text(self) -> None:
-        self.assertNotIn("\033", self.render(combined=True, tty=False))
-
-    def test_no_color_and_dumb_term_disable_highlight(self) -> None:
+    def test_plain_output_when_redirected_or_color_is_disabled(self) -> None:
+        self.assertNotIn("\033", self.render(tty=False))
         for environment in ({"NO_COLOR": "1"}, {"TERM": "dumb"}):
             with self.subTest(environment=environment):
-                self.assertNotIn("\033", self.render(combined=True, **environment))
+                self.assertNotIn("\033", self.render(**environment))
 
     def test_running_first_is_stable_and_selection_uses_displayed_snapshot(self) -> None:
-        records = [
-            SessionRecord("claude", name, name, name, "worker", "/repo")
-            for name in ("old-topic", "live-topic", "other-live-topic")
-        ]
         pairs = [
             PairRuntimeRecord(name, "peer", Path("/repo"), name + ".sock", "codex")
-            for name in ("old-pair", "live-pair", "other-old-pair")
+            for name in ("old-pair", "live-pair", "other-old-pair", "other-live-pair")
         ]
         output = io.StringIO()
         with patch("agents_owl.cli.sys.stdout", output), patch(
-            "agents_owl.cli.runtime_lifecycle", side_effect=["exited", "running", "running"],
-        ) as topic_state, patch(
-            "agents_owl.cli.runtime_state", side_effect=["orphaned", "running", "exited"],
-        ) as pair_state:
-            choices = print_openable_session_table(records, pairs)
-        expected = [records[1], records[2], pairs[1], records[0], pairs[0], pairs[2]]
+            "agents_owl.cli.runtime_state", side_effect=["orphaned", "running", "exited", "running"],
+        ) as state:
+            choices = print_pair_table(pairs)
+        expected = [pairs[1], pairs[3], pairs[0], pairs[2]]
         self.assertEqual(choices, expected)
-        self.assertEqual(topic_state.call_count, 3)
-        self.assertEqual(pair_state.call_count, 3)
+        self.assertEqual(state.call_count, 4)
         for index, (row, record) in enumerate(zip(output.getvalue().splitlines()[1:], expected), 1):
             self.assertEqual(int(row.split()[0]), index)
             self.assertTrue(row.endswith(record.native_name))
-            with patch("agents_owl.cli.sys.stdin.isatty", return_value=True), patch(
-                "agents_owl.cli.sys.stdout.isatty", return_value=True,
-            ), patch("builtins.input", return_value=str(index)), patch(
+            with patch("builtins.input", return_value=str(index)), patch(
                 "agents_owl.cli.runtime_state", side_effect=AssertionError("must not re-sort"),
-            ), patch(
-                "agents_owl.cli.runtime_lifecycle", side_effect=AssertionError("must not re-sort"),
             ):
-                self.assertIs(choose_openable_session(choices), record)
+                self.assertIs(choose_pair_session(choices), record)
 
-    def test_topic_selector_uses_same_running_first_numbering(self) -> None:
-        records = [
-            SessionRecord("claude", name, name, name, "worker", "/repo")
-            for name in ("old-topic", "live-topic")
-        ]
-        with patch("agents_owl.cli.sys.stdin.isatty", return_value=True), patch(
-            "agents_owl.cli.sys.stdout", io.StringIO(),
-        ) as output, patch.object(output, "isatty", return_value=True), patch(
-            "agents_owl.cli.runtime_lifecycle", side_effect=["exited", "running"],
-        ), patch("builtins.input", return_value="1"):
-            self.assertIs(choose_record(records), records[1])
+
+if __name__ == "__main__":
+    unittest.main()

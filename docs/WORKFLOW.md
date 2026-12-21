@@ -3,7 +3,7 @@
 ## 定位
 
 AgentsOwl 的可选双 AI 层只解决三件事：保持两个独立 agent 会话、传递有
-结构的交接材料、保留本地证据链。基础会话索引见 `SESSIONS.md`。两者都不
+结构的交接材料、保留本地证据链。会话保护与恢复见 `SESSIONS.md`。两者都不
 定义项目方法论，也不建立第二套审批或状态系统。
 
 ```text
@@ -85,9 +85,8 @@ owl-<pair>-worker
 owl-<pair>-peer
 ```
 
-兼容命令 `session PAIR ROLE` 在 runtime 不存在时创建，存在时直接 attach。
-无论使用新会话索引还是固定 pair，AgentsOwl 都通过透明 `dtach` PTY 抵抗
-SSH 断线；原生 session ID 仍是身份。
+`session PAIR ROLE` 在 runtime 不存在时创建，存在时直接 attach。
+AgentsOwl 通过透明 `dtach` PTY 抵抗 SSH 断线；原生 session ID 仍是身份。
 
 向 agent 注入 prompt 前，`send-peer`/`send-back` 会先验证对应 runtime socket；
 必要时可用 `--target /path/to/runtime.sock` 显式指定。

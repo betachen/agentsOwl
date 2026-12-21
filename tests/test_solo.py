@@ -41,7 +41,6 @@ class SoloTests(unittest.TestCase):
             "AGENTS_OWL_ROLE": "peer",
             "AGENTS_OWL_TOPIC": "old topic",
             "AGENTS_OWL_WORKER_CMD": "claude --resume old-session",
-            "IMPLEMENTER_CMD": "old-worker",
         }
         for provider in ("claude", "codex"):
             with self.subTest(provider=provider), patch.dict(os.environ, inherited), patch(

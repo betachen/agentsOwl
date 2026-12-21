@@ -21,17 +21,13 @@ Alchemist 的 `.agents-owl.json` 指定协作提示中的文件列表。列表�
 在 Alchemist 仓库根目录使用已配置的 `ff` 别名。
 
 ```text
-ff          列出全部 Alchemist 会话，编号选择后执行 action
-ff i        只列 worker 会话（包含固定 pair）
-ff r        只列 peer 会话（包含固定 pair）
-ff impl     新建受断线保护的 Claude worker；交互输入本次 topic
-ff review   新建受断线保护的 Codex peer；输入相同 topic 即关联
+ff                      列出全部 Alchemist 会话，编号选择后进入
+ff i                    只列 worker
+ff r                    只列 peer
+ff init PAIR            新建 pair；加 --codex-worker 改用 Codex worker / Claude peer
+ff session PAIR worker  启动、恢复或接入该 pair 的 worker；peer 同理
 ```
 
-一个 topic 完成后在 `ff` 中选择 `finish`，后续主题使用 `ff impl` 新建会话。
-需要直接命令操作时，session selector 可使用原生 ID、唯一名称或
-`provider:native_session_id`。
-
-五个入口统一由 AgentsOwl 的透明 PTY 保护。SSH 突然断开后，agent 继续运行；
+所有会话统一由 AgentsOwl 的透明 PTY 保护。SSH 突然断开后，agent 继续运行；
 重新登录并执行 `ff`、`ff i` 或 `ff r`，选择 `running` 会话 attach。正常使用
 Claude `/exit` 或 Codex `/quit` 时，保护 runtime 随进程结束，原生历史不变。

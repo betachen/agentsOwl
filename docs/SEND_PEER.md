@@ -5,8 +5,7 @@
 
 ## 最短流程
 
-使用固定 pair，不要和 `ff impl` / `ff review` 混用。下面以
-`range-v01-r2` 为例。
+下面以 pair `range-v01-r2` 为例。
 
 协调终端：
 
@@ -36,8 +35,7 @@ ff session range-v01-r2 peer
 ```
 
 以后无需记住 pair 名即可重新进入：`ff i` 选择 worker，`ff r` 选择 peer。
-固定 pair 在列表中的 `kind` 是 `pair`；选择运行中的条目会直接 attach，选择
-已退出的条目会重新启动。`ff status` 不带名称时也会列出当前项目的 pair 供
+选择运行中的条目会直接 attach，选择已退出的条目会恢复原来的对话。`ff status` 不带名称时也会列出当前项目的 pair 供
 编号选择。
 
 Worker 写完 handoff 后，协调终端执行：
@@ -68,8 +66,7 @@ ff send-peer range-v01-r2 --focus '请用中文回答：
 这些要求与 worker handoff 分开放进请求，并记录在 `events.jsonl` 的对应
 `send-peer` 事件中。Peer 会被要求先回答问题，将通用回复模板作为检查清单，
 不必机械填写固定章节。证据和影响结论的未验证项仍需说明，项目规则仍然有效。
-`--focus` 是可选项；省略时保留原来的通用 review。兼容别名 `send-review`
-也支持该参数。
+`--focus` 是可选项；省略时保留原来的通用 review。
 
 每次发送仍需有新的 `inbox/worker-handoff.md`。如果只想追问已经完成的 review，
 可直接 `ff r` 进入 peer 提问，不必重复发送。此时如需回传，也请它更新
@@ -145,9 +142,7 @@ ff artifacts range-v01-r2
 ## 注意事项
 
 1. Pair 名只能包含字母、数字、`_` 和 `-`。
-2. 推荐使用 `ff session PAIR worker|peer` 创建固定 pair；`ff impl/review`
-   创建的是另一类 topic session。两类都会出现在 `ff i/r`，但只有固定 pair
-   能被 `send-peer PAIR` 直接寻址。
+2. 用 `ff session PAIR worker|peer` 启动两个角色；`send-peer PAIR` 按 pair 名寻址。
 3. 发送前确认 worker、peer 都是 `running`，并确认 peer 当前空闲。工具能判断
    runtime 是否存活，但不知道 AI 是否正在回答。
 4. Handoff 应是短摘要，只列路径、symbol、命令和结论。不要内嵌完整代码、
@@ -194,23 +189,6 @@ ff artifacts range-v01-r2
 如果发送过程报错但 handoff 已进入 artifacts，先检查 peer 是否其实已经收到，
 避免重复发送。确认未收到后，再把最新 `*-worker-handoff.md` 复制回
 `inbox/worker-handoff.md` 重试。
-
-### 已经使用 `ff impl` / `ff review` 创建 session
-
-最省事的是直接复制粘贴。如果必须使用 `send-peer`，先查 peer 的
-`runtime_socket`：
-
-```bash
-ff sessions --all --role peer --json
-```
-
-再显式指定：
-
-```bash
-ff send-peer range-v01-r2 --target /path/to/peer-runtime.sock
-```
-
-这种方式容易选错 target，因此新任务推荐固定 pair。
 
 ## 结束本轮
 
