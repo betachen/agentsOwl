@@ -21,7 +21,7 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
-from .providers import ProviderError
+from .providers import ProviderError, codex_daemon_args
 from .registry import RegistryError, SessionRecord
 from .session_manager import (
     SessionManager,
@@ -480,8 +480,41 @@ def _runtime_codex_pid(runtime_socket: str) -> int | None:
     return None
 
 
+def codex_has_background_work(pid: int) -> bool:
+    """Return whether stopping this Codex TUI would also stop unfinished work.
+
+    Without the shared daemon, commands still running after a turn ended (long
+    builds, servers) and subagents live and die with the TUI. Codex starts each
+    command in a session of its own, unlike MCP servers and its own helpers.
+    """
+
+    for entry in Path("/proc").glob("[0-9]*"):
+        child = int(entry.name)
+        if _proc_ppid(child) != pid or not _proc_cmdline(child):
+            continue
+        try:
+            if os.getsid(child) == child:
+                return True
+        except OSError:
+            continue
+    try:
+        descriptors = list(Path(f"/proc/{pid}/fd").iterdir())
+    except OSError:
+        return False
+    for descriptor in descriptors:
+        try:
+            target = descriptor.readlink()
+        except OSError:
+            continue
+        if target.name.startswith("rollout-") and _codex_turn_state(target)[0] == "active":
+            return True
+    return False
+
+
 def replay_idle_codex_runtime(runtime_socket: str) -> bool:
     """Stop an idle Codex child so the same session can redraw on resume.
+
+    Returns False, leaving it running, while it still has background work.
 
     Sending ``/quit`` through dtach is unreliable when Codex is in its transcript
     pager or alternate screen. Killing only the idle Codex child leaves the
@@ -489,7 +522,7 @@ def replay_idle_codex_runtime(runtime_socket: str) -> bool:
     """
 
     pid = _runtime_codex_pid(runtime_socket)
-    if pid is None:
+    if pid is None or codex_has_background_work(pid):
         return False
     try:
         os.kill(pid, signal.SIGTERM)
@@ -1258,6 +1291,7 @@ def native_session_args(
         # A brand-new Codex TUI must create its own rollout. An app-server
         # thread/start ID cannot be resumed until it has a first turn.
         extra = ["resume", native_id] if resumed else []
+        extra += codex_daemon_args(tokens, native_id if resumed else None)
     if native_id is None:
         if provider != "codex" and key in sessions:
             sessions.pop(key)

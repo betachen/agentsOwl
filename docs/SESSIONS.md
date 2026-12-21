@@ -110,6 +110,17 @@ rollout ID 重启；这不会创建新会话。恢复界面默认预览最近约
 - `send-peer` / `send-back` 遇到这种未确认的 Codex 绑定会直接报错，不归档也不发送，
   避免把内容投递到已经离开的会话；先用 `ff i` / `ff r` 选中该 pair 确认即可。
 
+AgentsOwl 启动的 Codex（pair、solo、topic）都带 `--no-daemon`，需要支持该参数的 Codex 版本：
+
+- 默认情况下 Codex 会把会话托管给共享 daemon，TUI 退出后任务仍会继续执行，AgentsOwl
+  看不到也停不掉。加上 `--no-daemon` 后，会话随 TUI 一起结束。
+- 会话内的后台命令和子 agent 不受影响，但它们属于 TUI 进程。因此只要还有后台命令或
+  子 agent 在运行，`ff i` / `ff r` 就只 attach，不会为了重绘而重启 Codex。
+- 会话仍被 daemon 持有时，另行打开只会看到 “open in another app”，所以 AgentsOwl 会
+  给出警告并继续通过 daemon 连接。迁移方法：等所有 Codex 会话空闲后执行
+  `codex app-server daemon stop`，再逐个恢复。
+- 自定义命令若已指定 `--remote` 或会话选择参数，则不追加 `--no-daemon`。
+
 绑定关系保存在 `pairs/<PAIR>/native-sessions.json`。需要为某个角色开启全新
 对话时：
 

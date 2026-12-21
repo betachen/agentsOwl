@@ -103,7 +103,7 @@ class SoloTests(unittest.TestCase):
         self.assertNotEqual(fresh[2], native_id)
 
     def test_restarted_codex_solo_resumes_the_same_thread(self) -> None:
-        self.assertEqual(self.launched_command("codex"), ["codex"])
+        self.assertEqual(self.launched_command("codex"), ["codex", "--no-daemon"])
         rollout = self.codex_home / "sessions" / "2026" / "01" / "rollout-codex-thread.jsonl"
         rollout.parent.mkdir(parents=True)
         rollout.write_text(
@@ -111,8 +111,8 @@ class SoloTests(unittest.TestCase):
             + "\n{}\n",
             encoding="utf-8",
         )
-        self.assertEqual(self.launched_command("codex"), ["codex", "resume", "codex-thread"])
-        self.assertEqual(self.launched_command("codex", "--fresh"), ["codex"])
+        self.assertEqual(self.launched_command("codex"), ["codex", "resume", "codex-thread", "--no-daemon"])
+        self.assertEqual(self.launched_command("codex", "--fresh"), ["codex", "--no-daemon"])
 
     def test_directory_provider_and_name_have_independent_runtimes(self) -> None:
         sockets = []

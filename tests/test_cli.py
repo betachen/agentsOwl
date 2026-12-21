@@ -101,7 +101,7 @@ class AgentsOwlTests(unittest.TestCase):
         }, clear=False):
             worker, _ = self.pair_session("worker")
             peer, event = self.pair_session("peer")
-        self.assertEqual(worker, "codex")
+        self.assertEqual(worker, "codex --no-daemon")
         self.assertTrue(peer.startswith("claude --session-id "))
         self.assertEqual(event["role"], "peer")
 
@@ -313,7 +313,7 @@ class AgentsOwlTests(unittest.TestCase):
         ), patch("agents_owl.cli.launch_runtime") as launch:
             command_session(args)
         startup = launch.call_args.args[2][-1]
-        self.assertIn("codex resume thread-1 --no-alt-screen", startup)
+        self.assertIn("codex resume thread-1 --no-daemon --no-alt-screen", startup)
         self.assertIn("latest answer", startup)
 
     def pair_session(self, role: str, *options: str) -> tuple[str, dict[str, object]]:
@@ -388,9 +388,9 @@ class AgentsOwlTests(unittest.TestCase):
                 encoding="utf-8",
             )
             second, resumed_event = self.pair_session("peer")
-        self.assertEqual(first, "codex")
+        self.assertEqual(first, "codex --no-daemon")
         self.assertNotIn("native_session_id", event)
-        self.assertEqual(second, "codex resume thread-1")
+        self.assertEqual(second, "codex resume thread-1 --no-daemon")
         self.assertEqual(resumed_event["native_session_id"], "thread-1")
         self.assertTrue(resumed_event["resumed"])
 
@@ -412,8 +412,8 @@ class AgentsOwlTests(unittest.TestCase):
                 encoding="utf-8",
             )
             second, event = self.pair_session("worker")
-        self.assertEqual(first, "codex")
-        self.assertEqual(second, "codex resume new")
+        self.assertEqual(first, "codex --no-daemon")
+        self.assertEqual(second, "codex resume new --no-daemon")
         self.assertEqual(event["native_session_id"], "new")
 
     def test_codex_pair_binds_its_new_rollout_while_runtime_is_live(self) -> None:
@@ -446,8 +446,8 @@ class AgentsOwlTests(unittest.TestCase):
                 encoding="utf-8",
             )
             second, event = self.pair_session("peer")
-        self.assertEqual(first, "codex")
-        self.assertEqual(second, "codex")
+        self.assertEqual(first, "codex --no-daemon")
+        self.assertEqual(second, "codex --no-daemon")
         self.assertNotIn("native_session_id", event)
 
     def test_new_codex_pair_does_not_adopt_rollout_owned_by_another_pair(self) -> None:
@@ -487,7 +487,7 @@ class AgentsOwlTests(unittest.TestCase):
             .read_text(encoding="utf-8")
             .splitlines()[-1]
         )
-        self.assertEqual(startup.split("; exec ", 1)[1], "codex")
+        self.assertEqual(startup.split("; exec ", 1)[1], "codex --no-daemon")
         self.assertNotIn("native_session_id", event)
 
     def write_rollout(
@@ -567,7 +567,7 @@ class AgentsOwlTests(unittest.TestCase):
             "agents_owl.cli.sys.stderr"
         ) as stderr:
             command, _ = self.pair_session("worker")
-        self.assertEqual(command, "codex resume old")
+        self.assertEqual(command, "codex resume old --no-daemon")
         self.assertIn("new was used more recently", "".join(
             call.args[0] for call in stderr.write.call_args_list
         ))
