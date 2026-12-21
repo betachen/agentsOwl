@@ -100,7 +100,6 @@ AgentsOwl 启动的 Codex（pair 和 solo）都带 `--no-daemon`，需要支持�
 - 会话仍被 daemon 持有时，另行打开只会看到 “open in another app”，所以 AgentsOwl 会
   给出警告并继续通过 daemon 连接。迁移方法：等所有 Codex 会话空闲后执行
   `codex app-server daemon stop`，再逐个恢复。
-- 自定义命令若已指定 `--remote` 或会话选择参数，则不追加 `--no-daemon`。
 
 绑定关系保存在 `pairs/<PAIR>/native-sessions.json`。需要为某个角色开启全新
 对话时：
@@ -109,9 +108,9 @@ AgentsOwl 启动的 Codex（pair 和 solo）都带 `--no-daemon`，需要支持�
 agents-owl session PAIR worker --fresh
 ```
 
-`--command` 或 `AGENTS_OWL_WORKER_CMD`/`AGENTS_OWL_PEER_CMD` 指定的自定义
-命令（非 `claude`/`codex`，或已自带 `--resume`、`resume` 等会话选择参数）
-保持原样执行，不做绑定。
+运行哪个客户端、恢复哪个会话只由 pair 的登记决定，不接受自定义启动命令，因此运行中的
+会话与 `send-peer`/`send-back` 的收件会话始终一致。模型等选项请在客户端自己的配置
+（`~/.claude/settings.json`、`~/.codex/config.toml`）中设置。
 
 查看 pair 状态时名称可以省略：
 

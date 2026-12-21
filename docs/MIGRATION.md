@@ -23,9 +23,17 @@ archive-implementer  → archive-worker
 archive-review       → archive-peer
 impl/implementer     → worker
 review/reviewer      → peer
-IMPLEMENTER_CMD      → AGENTS_OWL_WORKER_CMD
-REVIEWER_CMD         → AGENTS_OWL_PEER_CMD
 ```
+
+## 移除自定义启动命令
+
+`session PAIR ROLE --command CMD` 以及环境变量 `AGENTS_OWL_WORKER_CMD`、
+`AGENTS_OWL_PEER_CMD`、`IMPLEMENTER_CMD`、`REVIEWER_CMD` 已移除。它们能让 runtime 运行
+另一个会话，而 pair 登记的仍是旧会话，`send-back` 因此可能发错对象。
+
+- 选择客户端组合：`ff init PAIR [--codex-worker]`。
+- 模型等选项：写在客户端自己的配置中。
+- 独立会话：`ff solo claude|codex`，或直接运行原生客户端。
 
 ## 移除 topic 会话
 

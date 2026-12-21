@@ -149,7 +149,7 @@ agents-owl r [--provider codex|claude] [--global]
 agents-owl solo claude|codex [--name NAME] [--fresh]
 agents-owl status [PAIR]
 agents-owl init PAIR [--codex-worker]
-agents-owl session PAIR worker|peer [--codex-worker] [--fresh] [--command CMD]
+agents-owl session PAIR worker|peer [--codex-worker] [--fresh]
 agents-owl send-peer PAIR [--focus 'Review questions and requirements']
 agents-owl send-back PAIR
 agents-owl archive-worker PAIR
@@ -173,8 +173,6 @@ agents-owl --repo /path/to/project --state-home /path/to/state status my-project
 ```text
 AGENTS_OWL_REPO
 AGENTS_OWL_STATE_HOME
-AGENTS_OWL_WORKER_CMD
-AGENTS_OWL_PEER_CMD
 AGENTS_OWL_DTACH_CMD
 ```
 

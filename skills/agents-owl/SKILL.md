@@ -98,10 +98,8 @@ is missing, generate the intended current material; never blindly recycle an
 old artifact.
 
 Report the printed outcome as it is; none of them means the agent has read or
-finished anything. `submitted`: queued in Codex. `typed`: the text waits in the
-receiving terminal until the user presses Enter there. `could not confirm`: it
-may have arrived, so do not resend or use another channel; ask the user to
-check the receiving session first.
+finished anything. `could not confirm`: it may have arrived, so do not resend
+or use another channel; ask the user to check the receiving session first.
 
 ## Setup and reconnect
 

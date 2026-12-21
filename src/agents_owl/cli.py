@@ -39,7 +39,7 @@ ROLES = ("worker", "peer")
 ARTIFACT_KINDS = {"worker": "worker-handoff", "peer": "peer-response"}
 # Outcomes of handing a prompt to a transport. None of them says that the agent
 # has read the prompt, let alone finished the task.
-SUBMITTED, UNAVAILABLE, UNKNOWN, TYPED = "submitted", "unavailable", "unknown", "typed"
+SUBMITTED, UNAVAILABLE, UNKNOWN = "submitted", "unavailable", "unknown"
 CODEX_QUEUE_TIMEOUT = 15
 DECISIONS = {"accept", "revise", "reject", "fork", "skip-peer"}
 
@@ -659,8 +659,8 @@ def deliver_prompt(
         if detail:
             record["queue_error"] = detail
         try:
-            inject_runtime(target, prompt)
-            status = TYPED
+            status = SUBMITTED if inject_runtime(target, prompt) else UNKNOWN
+            detail = "the text did not appear in its input box, so Enter was not pressed; a dialog may be open"
         except (OSError, SessionManagerError, KeyboardInterrupt) as exc:
             status, detail = UNKNOWN, str(exc) or type(exc).__name__
     else:
@@ -671,18 +671,15 @@ def deliver_prompt(
         append_event(root, pair, f"{event}-unknown", **record, error=detail)
         raise SystemExit(
             f"error: could not confirm that {event} reached {recipient}: {detail}\n"
-            "It may still arrive, so it was not sent again. Check the receiving session first; "
+            "It may still arrive, so it was not sent again. Check the receiving session first: "
+            "if the text waits in its input box, press Enter there; "
             "a busy Codex shows a queued message only after its current turn.\n"
             f"The {kind} is archived: {artifact}\n"
             f"Only if it did not arrive, copy that file to {root / 'inbox' / f'{kind}.md'} and retry."
         )
     append_event(root, pair, event, **record)
-    if status == SUBMITTED:
-        print(f"{event}: submitted to {recipient} through codex queue")
-        print("note: submitted does not mean read or finished; Codex picks it up when idle")
-    else:
-        print(f"{event}: typed into {recipient}")
-        print("note: NOT submitted yet; open that session, check the text and press Enter")
+    print(f"{event}: submitted to {recipient} ({record['transport']})")
+    print("note: submitted does not mean read or finished; a busy agent picks it up later")
     print(f"archived {kind}: {artifact}")
 
 
@@ -759,24 +756,18 @@ def command_session(args: argparse.Namespace) -> None:
     if runtime_state(str(runtime_socket)) == "running":
         attach_runtime(str(runtime_socket))
         return
-    default_cmd = role_provider(role, pair_worker_provider(state_home, args.pair))
-    owl_env = "AGENTS_OWL_WORKER_CMD" if role == "worker" else "AGENTS_OWL_PEER_CMD"
-    agent_cmd = args.command or os.environ.get(owl_env) or default_cmd
+    # Who runs and which conversation it owns come only from the pair's records,
+    # so what is running always matches the conversation that messages go to.
+    provider = role_provider(role, pair_worker_provider(state_home, args.pair))
     extra, native_id, resumed = native_session_args(
-        root / "native-sessions.json", role, repo, session, agent_cmd,
+        root / "native-sessions.json", role, repo, session, provider,
         fresh=getattr(args, "fresh", False),
     )
     recent_context = bool(getattr(args, "recent_context", False) and resumed and native_id)
-    try:
-        agent_tokens = shlex.split(agent_cmd)
-    except ValueError:
-        agent_tokens = []
-    provider = Path(agent_tokens[0]).name if agent_tokens else ""
     recent_preview = recent_codex_context(native_id) if recent_context and provider == "codex" else ""
-    if recent_context and provider == "codex" and "--no-alt-screen" not in agent_tokens and "--no-alt-screen" not in extra:
+    if recent_context and provider == "codex":
         extra = [*extra, "--no-alt-screen"]
-    if extra:
-        agent_cmd = f"{agent_cmd} {shlex.join(extra)}"
+    agent_cmd = shlex.join([provider, *extra])
     output_name = "worker-handoff.md" if role == "worker" else "peer-response.md"
     output_path = root / "inbox" / output_name
     role_template = template_path(output_name)
@@ -805,9 +796,6 @@ def command_session(args: argparse.Namespace) -> None:
         "AGENTS_OWL_TOOL_ROOT": str(template_path(output_name).parent.parent),
         "AGENTS_OWL_DELIVERABLE": str(output_path),
     })
-
-
-CLAUDE_SESSION_FLAGS = {"-r", "--resume", "-c", "--continue", "--session-id", "--fork-session"}
 
 
 def claude_transcript_exists(native_session_id: str) -> bool:
@@ -1265,28 +1253,13 @@ def current_claude_session(path: Path, key: str, native_session_id: str) -> str:
 
 
 def native_session_args(
-    path: Path, key: str, repo: Path, native_name: str, agent_cmd: str, *, fresh: bool = False
+    path: Path, key: str, repo: Path, native_name: str, provider: str, *, fresh: bool = False
 ) -> tuple[list[str], str | None, bool]:
     """Bind one pair role or solo slot to a provider-native session across restarts.
 
-    Returns the arguments to append to ``agent_cmd``, the native session id
-    (None for custom commands) and whether an existing conversation is resumed.
+    Returns the provider's arguments, the native session id (None until a new
+    Codex conversation has one) and whether an existing conversation is resumed.
     """
-    try:
-        tokens = shlex.split(agent_cmd)
-    except ValueError:
-        return [], None, False
-    provider = Path(tokens[0]).name if tokens else ""
-    # Custom commands and explicit session selection (e.g. `claude --resume X`,
-    # `codex resume X`, `codex exec`) stay untouched.
-    if provider == "claude":
-        supported = CLAUDE_SESSION_FLAGS.isdisjoint(tokens)
-    elif provider == "codex":
-        supported = all(token.startswith("-") or "=" in token for token in tokens[1:])
-    else:
-        supported = False
-    if not supported:
-        return [], None, False
     sessions = read_json_object(path, "native session bindings") if path.is_file() else {}
     stored = sessions.get(key)
     native_id = None
@@ -1340,7 +1313,7 @@ def native_session_args(
         # A brand-new Codex TUI must create its own rollout. An app-server
         # thread/start ID cannot be resumed until it has a first turn.
         extra = ["resume", native_id] if resumed else []
-        extra += codex_daemon_args(tokens, native_id if resumed else None)
+        extra += codex_daemon_args(native_id if resumed else None)
     if native_id is None:
         if provider != "codex" and key in sessions:
             sessions.pop(key)
@@ -1580,7 +1553,6 @@ def command_sessions(args: argparse.Namespace) -> None:
             state_home=str(state_home),
             pair=selected.pair,
             role=selected.role,
-            command=None,
             fresh=False,
             recent_context=True,
         )
@@ -1631,7 +1603,6 @@ def build_parser() -> argparse.ArgumentParser:
     session.add_argument("pair")
     session.add_argument("role", choices=ROLES)
     session.add_argument("--codex-worker", action="store_true", help="use Codex worker and Claude peer for a new pair")
-    session.add_argument("--command", help="agent command; defaults to the pair's provider for this role")
     session.add_argument(
         "--fresh",
         action="store_true",

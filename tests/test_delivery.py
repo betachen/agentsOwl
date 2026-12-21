@@ -76,12 +76,14 @@ class DeliveryTests(unittest.TestCase):
         self.calls.unlink(missing_ok=True)
         return root, inbox, own
 
-    def send(self, route: tuple[str, str, str, str], pair: str, *extra: str, pty_error: Exception | None = None):
+    def send(self, route: tuple[str, str, str, str], pair: str, *extra: str, **pty_result: object):
         args = build_parser().parse_args([
             "--repo", str(self.repo), "--state-home", str(self.state), route[0], pair, *extra,
         ])
         output, error = io.StringIO(), None
-        with patch("agents_owl.cli.inject_runtime", side_effect=pty_error) as pty, contextlib.redirect_stdout(output):
+        with patch("agents_owl.cli.inject_runtime", **{"return_value": True, **pty_result}) as pty, (
+            contextlib.redirect_stdout(output)
+        ):
             try:
                 args.func(args)
             except SystemExit as exc:
@@ -109,10 +111,10 @@ class DeliveryTests(unittest.TestCase):
                 [event] = self.events(root)
                 self.assertEqual(
                     (event["event"], event["target"], event["transport"], event["status"]),
-                    (route[0], str(other), "pty", "typed"),
+                    (route[0], str(other), "pty", "submitted"),
                 )
                 self.assertNotIn("native_session_id", event)
-                self.assertIn("NOT submitted yet", output)
+                self.assertIn("does not mean read or finished", output)
                 self.assertFalse(inbox.exists())
 
     def test_naming_the_pairs_own_socket_keeps_the_codex_transport(self) -> None:
@@ -174,10 +176,10 @@ class DeliveryTests(unittest.TestCase):
                 pty.assert_called_once()
                 self.assertEqual(pty.call_args.args[0], str(own))
                 [event] = self.events(root)
-                self.assertEqual((event["transport"], event["status"]), ("pty", "typed"))
+                self.assertEqual((event["transport"], event["status"]), ("pty", "submitted"))
                 self.assertIn("exited with 2", event["queue_error"])
                 self.assertNotIn("native_session_id", event)
-                self.assertNotIn("submitted to", output)
+                self.assertIn("(pty)", output)
 
     def test_unconfirmed_submission_is_never_repeated_or_reported_as_sent(self) -> None:
         failures = {
@@ -216,7 +218,7 @@ class DeliveryTests(unittest.TestCase):
             with self.subTest(command=route[0]):
                 root, _, _ = self.prepare(route, f"pty{index}")
                 _, output, error = self.send(
-                    route, f"pty{index}", "--target", str(other), pty_error=SessionManagerError("write failed"),
+                    route, f"pty{index}", "--target", str(other), side_effect=SessionManagerError("write failed"),
                 )
                 self.assertIn("write failed", error or "")
                 self.assertEqual(output, "")
@@ -224,6 +226,19 @@ class DeliveryTests(unittest.TestCase):
                 self.assertEqual(
                     (event["event"], event["transport"], event["target"]), (f"{route[0]}-unknown", "pty", str(other)),
                 )
+
+    def test_text_that_never_reaches_the_input_box_is_not_reported_as_sent(self) -> None:
+        other = self.listen(self.root / "other.sock")
+        for index, route in enumerate(ROUTES):
+            with self.subTest(command=route[0]):
+                root, _, _ = self.prepare(route, f"dialog{index}")
+                pty, output, error = self.send(route, f"dialog{index}", "--target", str(other), return_value=False)
+                pty.assert_called_once()
+                self.assertIn("Enter was not pressed", error or "")
+                self.assertEqual(output, "")
+                [event] = self.events(root)
+                self.assertEqual((event["event"], event["status"]), (f"{route[0]}-unknown", "unknown"))
+                self.assertEqual(len(list((root / "artifacts").iterdir())), 1)
 
     def test_queue_outcomes_require_evidence(self) -> None:
         def stderr(text: str, code: int) -> str:

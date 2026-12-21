@@ -5,12 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
 import stat
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -121,14 +123,40 @@ def attach_runtime(runtime_socket: str) -> None:
         raise SessionManagerError(f"could not attach runtime {runtime_socket}: {exc}") from exc
 
 
-def inject_runtime(runtime_socket: str, prompt: str) -> None:
+PASTE_ECHO_TIMEOUT = 5.0
+_TERMINAL_CODES = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[\[(][0-9;?<>=]*[ -/]*[@-~]|\x1b.")
+
+
+def inject_runtime(runtime_socket: str, prompt: str) -> bool:
+    """Paste a prompt into a runtime and submit it once its input box shows it.
+
+    Returns False without pressing Enter if the text does not appear. A
+    permission dialog or a pager may be open then, where Enter could approve
+    something that only the human may decide.
+    """
+
     if runtime_state(runtime_socket) != "running":
         raise SessionManagerError(f"runtime is not running: {runtime_socket}")
     dtach = require_dtach()
+    prompt = prompt.replace("\x1b", "")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as viewer:
+        viewer.settimeout(0.1)
+        viewer.connect(runtime_socket)
+        # dtach 0.9 protocol: MSG_ATTACH subscribes this connection to the output.
+        viewer.sendall(bytes((1, 0)) + bytes(8))
+        # Bracketed paste keeps line breaks and digits from acting as key presses.
+        _push_input(dtach, runtime_socket, f"\x1b[200~{prompt}\x1b[201~")
+        if not _shows_pasted_text(viewer, prompt):
+            return False
+    _push_input(dtach, runtime_socket, "\r")
+    return True
+
+
+def _push_input(dtach: list[str], runtime_socket: str, text: str) -> None:
     try:
         subprocess.run(
             [*dtach, "-p", runtime_socket],
-            input=f"{prompt}\n",
+            input=text,
             text=True,
             check=True,
             stdout=subprocess.DEVNULL,
@@ -137,6 +165,30 @@ def inject_runtime(runtime_socket: str, prompt: str) -> None:
     except subprocess.CalledProcessError as exc:
         detail = exc.stderr.strip() if exc.stderr else "unknown error"
         raise SessionManagerError(f"could not send input to runtime {runtime_socket}: {detail}") from exc
+
+
+def _shows_pasted_text(viewer: socket.socket, prompt: str) -> bool:
+    """Wait until the terminal draws the end of the prompt or its placeholder."""
+
+    expected = (
+        "".join(prompt.split())[-24:],
+        f"+{prompt.count(chr(10))}lines]",  # Claude: [Pasted text #1 +12 lines]
+        f"[PastedContent{len(prompt)}chars]",  # Codex: [Pasted Content 2809 chars]
+    )
+    output = b""
+    deadline = time.monotonic() + PASTE_ECHO_TIMEOUT
+    while time.monotonic() < deadline:
+        try:
+            data = viewer.recv(65536)
+        except TimeoutError:
+            continue
+        if not data:
+            return False
+        output += data
+        text = "".join(_TERMINAL_CODES.sub("", output.decode(errors="replace")).split())
+        if any(item in text for item in expected):
+            return True
+    return False
 
 
 def _atomic_json_write(path: Path, value: dict[str, Any]) -> None:

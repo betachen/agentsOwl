@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -93,7 +92,6 @@ class AgentsOwlTests(unittest.TestCase):
         with patch.dict(os.environ, {
             "CODEX_HOME": str(codex_home), "CLAUDE_CONFIG_DIR": str(claude_home),
         }, clear=False), patch.dict(os.environ, {
-            "AGENTS_OWL_WORKER_CMD": "", "AGENTS_OWL_PEER_CMD": "",
         }, clear=False):
             worker, _ = self.pair_session("worker")
             peer, event = self.pair_session("peer")
@@ -309,9 +307,10 @@ class AgentsOwlTests(unittest.TestCase):
             with self.subTest(role=role):
                 args = build_parser().parse_args([
                     "--repo", str(self.repo), "--state-home", str(self.state),
-                    "session", "demo", role, "--command", "custom-agent",
+                    "session", "demo", role,
                 ])
-                with patch("agents_owl.cli.launch_runtime") as launch:
+                homes = {"CLAUDE_CONFIG_DIR": str(self.root / "claude"), "CODEX_HOME": str(self.root / "codex")}
+                with patch.dict(os.environ, homes), patch("agents_owl.cli.launch_runtime") as launch:
                     args.func(args)
                 environment = launch.call_args.args[3]
                 self.assertEqual(environment["AGENTS_OWL_PAIR"], "demo")
@@ -328,7 +327,6 @@ class AgentsOwlTests(unittest.TestCase):
     def test_restarted_claude_pair_resumes_the_same_native_session(self) -> None:
         claude_home = self.root / "claude-home"
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(claude_home)}):
-            os.environ.pop("AGENTS_OWL_WORKER_CMD", None)
             first, event = self.pair_session("worker")
             native_id = event["native_session_id"]
             self.assertEqual(first, f"claude --session-id {native_id} --name owl-demo-worker")
@@ -352,7 +350,6 @@ class AgentsOwlTests(unittest.TestCase):
     def test_restarted_codex_pair_resumes_the_same_thread(self) -> None:
         codex_home = self.root / "codex-home"
         with patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}, clear=False):
-            os.environ.pop("AGENTS_OWL_PEER_CMD", None)
             first, event = self.pair_session("peer")
             rollout = codex_home / "sessions" / "2026" / "01" / "rollout-thread-1.jsonl"
             rollout.parent.mkdir(parents=True)
@@ -410,7 +407,6 @@ class AgentsOwlTests(unittest.TestCase):
     def test_restarted_codex_pair_without_rollout_starts_native_cli(self) -> None:
         codex_home = self.root / "codex-home"
         with patch.dict(os.environ, {"CODEX_HOME": str(codex_home)}, clear=False):
-            os.environ.pop("AGENTS_OWL_PEER_CMD", None)
             first, _ = self.pair_session("peer")
             metadata_only = codex_home / "sessions" / "2026" / "01" / "rollout-empty.jsonl"
             metadata_only.parent.mkdir(parents=True)
@@ -619,12 +615,18 @@ class AgentsOwlTests(unittest.TestCase):
             json.loads(bindings.read_text(encoding="utf-8"))["worker"]["native_session_id"], "third"
         )
 
-    def test_custom_pair_command_is_not_rewritten(self) -> None:
-        for command in ("my-agent --flag", "claude --resume abc", "codex exec 'hi'"):
-            with self.subTest(command=command):
-                startup, event = self.pair_session("worker", "--command", command)
-                self.assertEqual(startup, command)
-                self.assertNotIn("native_session_id", event)
+    def test_only_the_pair_record_decides_which_agent_runs(self) -> None:
+        overrides = {
+            "AGENTS_OWL_WORKER_CMD": "codex resume other", "AGENTS_OWL_PEER_CMD": "my-agent",
+            "CLAUDE_CONFIG_DIR": str(self.root / "claude"), "CODEX_HOME": str(self.root / "codex"),
+        }
+        with patch.dict(os.environ, overrides):
+            worker, event = self.pair_session("worker")
+            peer, _ = self.pair_session("peer")
+        self.assertEqual(worker, f"claude --session-id {event['native_session_id']} --name owl-demo-worker")
+        self.assertEqual(peer, "codex --no-daemon")
+        with patch("sys.stderr"), self.assertRaises(SystemExit):
+            build_parser().parse_args(["session", "demo", "worker", "--command", "codex resume other"])
 
     def test_archive_consumes_inbox_and_records_hash(self) -> None:
         root = initialize_pair(self.repo, self.state, "demo")

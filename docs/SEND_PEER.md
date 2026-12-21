@@ -127,12 +127,14 @@ diff 和文件，不主动读取旧对话、旧 artifact 或无关修改。
 
 | `status` | 含义 | 你需要做什么 |
 | --- | --- | --- |
-| `submitted` | Codex 已接收到队列（`transport: codex-queue`） | 等它空闲后自动处理 |
-| `typed` | 文字已输入目标终端，**尚未提交**（`transport: pty`） | 进入该会话，核对后按回车 |
+| `submitted` | 已提交：进入 Codex 队列（`codex-queue`），或已在目标终端输入并回车（`pty`） | 无需操作，对方忙时会稍后处理 |
 | `unknown` | 无法确认是否送达，事件名为 `send-peer-unknown` / `send-back-unknown` | 先查看收件会话，见下文 |
 
-三种结果都不表示 agent 已读或已完成任务；是否完成以新的 inbox 文件为准。Claude
+两种结果都不表示 agent 已读或已完成任务；是否完成以新的 inbox 文件为准。Claude
 会话总是走终端输入。Codex 会话优先用原生队列，只有确认队列没有收到时才改用终端输入。
+
+终端输入会自动回车，但只在看到文字确实出现在输入框之后。若对方停在权限确认框等界面、
+文字没有出现，就不按回车，按 `unknown` 处理：批准或拒绝始终由你决定。
 
 `--target SOCKET` 指定由哪个 runtime 接收。只要它不是该 pair 自己的 runtime，就只会
 输入到这个 socket 对应的终端，不会使用 pair 绑定的 Codex 会话。目标为空、不存在或
@@ -212,8 +214,9 @@ ff artifacts range-v01-r2
 
 1. 用 `ff r`（`send-back` 用 `ff i`）查看收件会话。Codex 正忙时，排队的消息要等当前
    这轮结束才会出现。
-2. 已收到：无需处理。
-3. 确认未收到：把报错中给出的 artifact 复制回对应的 inbox 文件，再重试。
+2. 文字停在输入框里：核对后按回车即可。
+3. 已收到：无需处理。
+4. 确认未收到：把报错中给出的 artifact 复制回对应的 inbox 文件，再重试。
 
 ## 结束本轮
 

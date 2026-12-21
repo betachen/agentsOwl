@@ -22,7 +22,7 @@ def codex_thread_is_held(native_session_id: str) -> bool:
     return False
 
 
-def codex_daemon_args(command: list[str], native_session_id: str | None = None) -> list[str]:
+def codex_daemon_args(native_session_id: str | None = None) -> list[str]:
     """Return the arguments that keep a Codex TUI out of the shared daemon.
 
     A daemon-hosted conversation keeps working after its TUI is gone, where
@@ -30,8 +30,6 @@ def codex_daemon_args(command: list[str], native_session_id: str | None = None) 
     of a conversation are unaffected; they become children of the TUI.
     """
 
-    if any(token == "--no-daemon" or token.split("=", 1)[0] == "--remote" for token in command[1:]):
-        return []
     if native_session_id and codex_thread_is_held(native_session_id):
         # Opening it separately would only show Codex's "open in another app"
         # screen, so stay connected to whichever process holds it.

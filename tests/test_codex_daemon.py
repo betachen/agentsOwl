@@ -49,22 +49,17 @@ class CodexDaemonTests(unittest.TestCase):
         return process.pid
 
     def test_codex_runs_without_the_shared_daemon(self) -> None:
-        self.assertEqual(codex_daemon_args(["codex"]), ["--no-daemon"])
-        self.assertEqual(codex_daemon_args(["codex"], "thread-1"), ["--no-daemon"])
-
-    def test_explicit_server_choice_is_kept(self) -> None:
-        for option in ("--no-daemon", "--remote", "--remote=unix://"):
-            with self.subTest(option=option):
-                self.assertEqual(codex_daemon_args(["codex", option]), [])
+        self.assertEqual(codex_daemon_args(), ["--no-daemon"])
+        self.assertEqual(codex_daemon_args("thread-1"), ["--no-daemon"])
 
     def test_conversation_held_by_the_daemon_stays_reachable(self) -> None:
         handle = self.hold("thread-1")
         with redirect_stderr(io.StringIO()) as stderr:
-            self.assertEqual(codex_daemon_args(["codex"], "thread-1"), [])
+            self.assertEqual(codex_daemon_args("thread-1"), [])
         self.assertIn("codex app-server daemon stop", stderr.getvalue())
-        self.assertEqual(codex_daemon_args(["codex"], "thread-2"), ["--no-daemon"])
+        self.assertEqual(codex_daemon_args("thread-2"), ["--no-daemon"])
         handle.close()
-        self.assertEqual(codex_daemon_args(["codex"], "thread-1"), ["--no-daemon"])
+        self.assertEqual(codex_daemon_args("thread-1"), ["--no-daemon"])
 
     def test_background_command_prevents_restart_but_helper_does_not(self) -> None:
         child = (
