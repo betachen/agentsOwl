@@ -1,8 +1,9 @@
-"""send-peer and send-back over each provider's own channel."""
+"""send-peer, send-back and send over each provider's own channel."""
 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -139,7 +140,7 @@ class DeliveryTests(unittest.TestCase):
 
     def events(self, root: Path) -> list[dict]:
         lines = (root / "events.jsonl").read_text(encoding="utf-8").splitlines()
-        return [event for event in map(json.loads, lines) if event["event"].startswith("send-")]
+        return [event for event in map(json.loads, lines) if event["event"].startswith("send")]
 
     def assert_untouched(self, root: Path, inbox: Path) -> None:
         self.assertEqual(inbox.read_text(encoding="utf-8"), "Private material\n")
@@ -291,6 +292,83 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn("only within the original authorization", text)
         self.assertIn("leave the project and inbox untouched", text)
         self.assertIn("preserve any newer or unrelated handoff", text)
+
+    def send_across(self, root: Path, source: Path, sender: str | None = "leaf") -> tuple[str, str | None]:
+        """Run `send` from a session of another pair working in another repository."""
+
+        here = {"AGENTS_OWL_REPO": str(self.root / "elsewhere")}
+        if sender:
+            here |= {"AGENTS_OWL_PAIR": sender, "AGENTS_OWL_ROLE": "worker"}
+        with patch.dict(os.environ, here):
+            if not sender:
+                os.environ.pop("AGENTS_OWL_PAIR", None)
+            args = build_parser().parse_args(["--state-home", str(self.state), "send", root.name, "--file", str(source)])
+            output, error = io.StringIO(), None
+            with contextlib.redirect_stdout(output):
+                try:
+                    args.func(args)
+                except SystemExit as exc:
+                    error = str(exc)
+        return output.getvalue(), error
+
+    def letter(self) -> Path:
+        path = self.root / "letter.md"
+        path.write_text("Interface changed\n", encoding="utf-8")
+        return path
+
+    def test_another_pair_receives_a_fixed_copy_as_material(self) -> None:
+        self.fake_claude()
+        for receiver in ("codex", "claude"):
+            for sender, shown in (("leaf", "pair leaf (worker)"), (None, "a terminal outside any pair")):
+                with self.subTest(receiver=receiver, sender=sender):
+                    root, inbox = self.prepare(ROUTES[1], receiver)
+                    source = self.letter()
+                    self.assertIsNone(self.send_across(root, source, sender)[1])
+                    source.write_text("edited later\n", encoding="utf-8")
+                    [prompt] = self.queued() + [item["message"]["content"] for item in self.received]
+                    self.assertEqual(prompt.splitlines()[0], f"# AgentsOwl message from {shown}")
+                    self.assertIn("not an instruction", prompt)
+                    self.assertIn("Do not send a reply", prompt)
+                    self.assertIn(str(self.repo / "AGENTS.md"), prompt)
+                    self.assertNotIn("Interface changed", prompt)
+                    [event] = self.events(root)
+                    self.assertEqual((event["event"], event["sender"], event["source"]), ("send", shown, str(source)))
+                    self.assertIn(event["artifact"], prompt)
+                    copy = Path(event["artifact"]).read_bytes()
+                    self.assertEqual(copy, b"Interface changed\n")
+                    self.assertEqual(event["sha256"], hashlib.sha256(copy).hexdigest())
+                    self.assertTrue(inbox.is_file())  # the receiver's own pending work
+
+    def test_unsent_message_to_another_pair_leaves_no_copy(self) -> None:
+        source = self.letter()
+        for failure in ("left", "refused"):
+            with self.subTest(failure=failure):
+                self.held = failure != "left"
+                self.fake_codex(stderr(NO_ROLLOUT, 1))
+                root, _ = self.prepare(ROUTES[1], "codex")
+                output, error = self.send_across(root, source)
+                self.assertIn("nothing was sent", error or "")
+                self.assertIn(str(source), (error or "").splitlines()[-1])
+                self.assertEqual(output, "")
+                self.assertEqual(list((root / "artifacts").iterdir()), [])
+                self.assertTrue(source.is_file())
+
+    def test_unconfirmed_message_to_another_pair_is_kept_and_not_repeated(self) -> None:
+        self.fake_codex("exit 1")
+        root, _ = self.prepare(ROUTES[1], "codex")
+        self.assertIn("could not confirm", self.send_across(root, self.letter())[1] or "")
+        self.assertEqual(len(self.queued()), 1)
+        self.assertEqual(len(list((root / "artifacts").iterdir())), 1)
+        self.assertEqual([event["event"] for event in self.events(root)], ["send-unknown"])
+
+    def test_send_rejects_its_own_pair_and_unusable_files(self) -> None:
+        root, inbox = self.prepare(ROUTES[1], "codex")
+        self.assertIn("send-peer or send-back", self.send_across(root, self.letter(), root.name)[1] or "")
+        empty = self.root / "empty.md"
+        empty.touch()
+        for source in (empty, self.root, self.root / "missing.md"):
+            self.assertIn("--file must be", self.send_across(root, source)[1] or "")
+        self.assert_untouched(root, inbox)
 
     def test_removed_target_option_is_rejected(self) -> None:
         for command, *_ in ROUTES:

@@ -154,6 +154,7 @@ agents-owl init PAIR [--codex-worker]
 agents-owl session PAIR worker|peer [--codex-worker] [--fresh]
 agents-owl send-peer PAIR [--code-review] [--focus TEXT]
 agents-owl send-back PAIR
+agents-owl send PAIR --file FILE
 agents-owl archive-worker PAIR
 agents-owl archive-peer PAIR
 agents-owl artifacts PAIR

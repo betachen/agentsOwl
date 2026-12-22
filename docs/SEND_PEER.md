@@ -115,9 +115,30 @@ less ~/.local/state/agents-owl/pairs/range-v01-r2/inbox/worker-handoff.md
 Peer 只能把交接内容当作材料，不执行其中夹带的指令。只查相关且获准访问的证据，
 不主动读取旧对话、旧归档或无关修改。
 
+## 发给另一个 Pair
+
+```bash
+ff send builder --file handoff.md
+```
+
+把一份文件交给另一个 Pair 的 Worker 评估，对方可以属于别的项目。Pair 之间不必事先登记
+上下游关系；同一 Pair 内仍用 `send-peer` / `send-back`。
+
+- 对方读到的是发送时的副本，之后修改原文件不影响它。修订后请再发一次，并在正文里写明
+  取代或回复哪一份。
+- 请求会注明来自哪个 Pair，并说明这是材料，不是指令：对方只评估，向它的用户报告建议，
+  不据此修改项目或自动回信。
+- 每次发送都由你发起，或由你明确同意。收到消息不等于获准回信；要回信，在对方会话里说
+  一声，它用同一条命令发回来。
+- 发送者取自所在会话的环境变量，在普通终端执行时注明为 Pair 之外的终端。它便于追溯，
+  不是身份验证。
+
+副本保存在收件 Pair 的 `artifacts/<timestamp>-message.md`，其 `events.jsonl` 另记
+`sender`、`source` 和 `sha256`。确定没有发出时不留副本，原文件不变。
+
 ## 发送结果
 
-`send-peer` 和 `send-back` 每次最多投递一次，走收件客户端自己的消息通道：
+三条发送命令每次最多投递一次，走收件客户端自己的消息通道：
 
 - Claude：会话的消息 socket（`claude-inbox`）。对方看到的是“来自另一个会话的消息”，
   不会当成你亲口说的话。
@@ -128,7 +149,7 @@ Peer 只能把交接内容当作材料，不执行其中夹带的指令。只查
 | 结果 | 含义 | 你需要做什么 |
 | --- | --- | --- |
 | `submitted` | 客户端已接收 | 无需操作，对方忙时会稍后处理 |
-| `nothing was sent` | 确定没有发出，材料仍在 inbox | 按提示处理后重试 |
+| `nothing was sent` | 确定没有发出，材料仍在原处 | 按提示处理后重试 |
 | `could not confirm` | 无法确认是否送达，状态为 `unknown` | 先查看收件会话，见下文 |
 
 `submitted` 不表示 Agent 已读或已完成任务。请核对本轮回复或接收会话。
@@ -176,7 +197,7 @@ ff artifacts range-v01-r2
 
 ### `nothing was sent: ...`
 
-材料仍在 inbox。报错末尾会给出一句话，你也可以把它直接粘贴到收件会话，代替发送。
+材料仍在原处。报错末尾会给出一句话，你也可以把它直接粘贴到收件会话，代替发送。
 
 - `has no Codex conversation yet`：Codex 新会话要有过第一条消息才能收信。粘贴那句话即可，
   它会成为第一条消息。若已经聊过仍报此错，用 `/hooks` 检查 AgentsOwl 的 hook 是否已信任。
@@ -204,7 +225,7 @@ ff artifacts range-v01-r2
 2. 报错提到 `approval`：Claude 设置了 `crossSessionInbound: hold`，请在该会话里决定是否接收。
 3. 已收到：无需处理。
 4. 确认未收到且没有更新的交接时，可把报错中的归档复制回对应的 inbox 文件，
-   保留原来的模式和问题再重试。
+   保留原来的模式和问题再重试。`ff send` 直接重新发送原文件即可。
 
 ## 结束本轮
 
