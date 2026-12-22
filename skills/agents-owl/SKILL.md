@@ -102,8 +102,10 @@ is missing, generate the intended current material; never blindly recycle an
 old artifact.
 
 Report the printed outcome as it is; none of them means the agent has read or
-finished anything. `could not confirm`: it may have arrived, so do not resend
-or use another channel; ask the user to check the receiving session first.
+finished anything. `nothing was sent`: the material is still in the inbox;
+relay the reason and the sentence the user can type into the receiving session.
+`could not confirm`: it may have arrived, so do not resend or use another
+channel; ask the user to check the receiving session first.
 
 ## Setup and reconnect
 

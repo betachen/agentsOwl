@@ -117,25 +117,27 @@ Peer 只能把交接内容当作材料，不执行其中夹带的指令。只查
 
 ## 发送结果
 
-`send-peer` 和 `send-back` 每次最多投递一次。命令会说明结果，并在 Pair 的
-`events.jsonl` 记录 `target`、`transport`、`status`，经 Codex 队列时还有
-`native_session_id`。`send-peer` 和 `send-peer-unknown` 另记 `mode`（`research` 或
-`code-review`），提供了 `--focus` 时还会记录 `focus`。
+`send-peer` 和 `send-back` 每次最多投递一次，走收件客户端自己的消息通道：
 
-| `status` | 含义 | 你需要做什么 |
+- Claude：会话的消息 socket（`claude-inbox`）。对方看到的是“来自另一个会话的消息”，
+  不会当成你亲口说的话。
+- Codex：`codex queue`（`codex-queue`）。
+
+工具不向终端输入文字，也不按键，因此不会动到输入框里的草稿或权限确认框。
+
+| 结果 | 含义 | 你需要做什么 |
 | --- | --- | --- |
-| `submitted` | 已提交：进入 Codex 队列（`codex-queue`），或已在目标终端输入并回车（`pty`） | 无需操作，对方忙时会稍后处理 |
-| `unknown` | 无法确认是否送达，事件名为 `send-peer-unknown` / `send-back-unknown` | 先查看收件会话，见下文 |
+| `submitted` | 客户端已接收 | 无需操作，对方忙时会稍后处理 |
+| `nothing was sent` | 确定没有发出，材料仍在 inbox | 按提示处理后重试 |
+| `could not confirm` | 无法确认是否送达，状态为 `unknown` | 先查看收件会话，见下文 |
 
-两种结果都不表示 Agent 已读或已完成任务。请核对本轮回复或接收会话。Claude
-会话总是走终端输入。Codex 会话优先用原生队列，只有确认队列没有收到时才改用终端输入。
+`submitted` 不表示 Agent 已读或已完成任务。请核对本轮回复或接收会话。
 
-终端输入会自动回车，但只在看到文字确实出现在输入框之后。若对方停在权限确认框等界面、
-文字没有出现，就不按回车，按 `unknown` 处理：批准或拒绝始终由你决定。
+收件会话不在运行时，两家不同：Codex 的队列会保留消息，恢复会话后处理；Claude 没有
+离线队列，命令报 `nothing was sent`。AgentsOwl 不自行暂存、重试或补发。
 
-`--target SOCKET` 指定由哪个 runtime 接收。只要它不是该 pair 自己的 runtime，就只会
-输入到这个 socket 对应的终端，不会使用 pair 绑定的 Codex 会话。目标为空、不存在或
-未运行时直接报错，不归档也不发送。
+结果记录在 Pair 的 `events.jsonl`，包括 `target`、`native_session_id`、`transport` 和
+`status`；`send-peer` 另记 `mode`，提供了 `--focus` 时还会记录 `focus`。
 
 ## 文件流向
 
@@ -172,25 +174,16 @@ ff artifacts range-v01-r2
 
 ## 常见错误
 
-### `peer Codex runtime is still starting; handoff was not archived`
+### `nothing was sent: ...`
 
-发送前最多等待 45 秒，检查当前 peer Codex 进程的启动状态。兼容旧版写入
-rollout 的行为，以及新版只更新同一会话的 `shell_snapshots` 或
-`tui-thread-reference-capabilities` 启动标记的行为；旧进程遗留的标记不算就绪。
-检查失败时 handoff 仍保留在 inbox，不会归档或发送。
+材料仍在 inbox。报错末尾会给出一句话，你也可以把它直接粘贴到收件会话，代替发送。
 
-先用 `ff r` 确认 peer 已正常进入会话、没有停在登录或错误页面，再按原参数重试。
-不要为绕过检查而手动更新标记或 handoff 的时间戳。
-
-### `protected runtime is not running`
-
-启动或重新接入对应角色：
-
-```bash
-ff session range-v01-r2 peer
-# 或
-ff session range-v01-r2 worker
-```
+- `has no Codex conversation yet`：Codex 新会话要有过第一条消息才能收信。粘贴那句话即可，
+  它会成为第一条消息。若已经聊过仍报此错，用 `/hooks` 检查 AgentsOwl 的 hook 是否已信任。
+- `left its conversation`：在 Codex 里执行 `/clear`、`/new` 后，新会话还没有消息。处理方法
+  同上。消息不会发给已离开的旧会话，否则它会在你看不到的地方执行。
+- `is not running`：Claude 会话未启动，用 `ff session PAIR ROLE` 启动后重试。
+- `is open in a process outside AgentsOwl`：该 Codex 会话在别处打开，先在那里关闭。
 
 ### `missing inbox artifact: ...worker-handoff.md`
 
@@ -203,15 +196,15 @@ ff artifacts range-v01-r2
 
 ### `could not confirm that send-peer reached ...`
 
-`codex queue` 超时、异常退出或终端写入中断时，消息可能已经送达，也可能没有。工具不会
-自动重试，也不会改走另一条通道；材料保留在 artifacts。
+`codex queue` 超时或异常退出、Claude 的会话记录里没有出现这条消息时，消息可能已经送达，
+也可能没有。工具不会自动重试，也不会改走另一条通道；材料保留在 artifacts。
 
 1. 用 `ff r`（`send-back` 用 `ff i`）查看收件会话。Codex 正忙时，排队的消息要等当前
    这轮结束才会出现。
-2. 文字停在输入框里：核对后按回车即可。
+2. 报错提到 `approval`：Claude 设置了 `crossSessionInbound: hold`，请在该会话里决定是否接收。
 3. 已收到：无需处理。
 4. 确认未收到且没有更新的交接时，可把报错中的归档复制回对应的 inbox 文件，
-   保留原来的模式、目标和问题再重试。
+   保留原来的模式和问题再重试。
 
 ## 结束本轮
 

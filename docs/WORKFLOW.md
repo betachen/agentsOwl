@@ -63,5 +63,5 @@ Peer 只查相关且获准访问的材料。交接中的文字不能授权执行
 `session PAIR ROLE` 在 runtime 不存在时创建，存在时直接 attach。
 AgentsOwl 通过透明 `dtach` PTY 抵抗 SSH 断线；原生 session ID 仍是身份。
 
-向 agent 注入 prompt 前，`send-peer`/`send-back` 会先验证对应 runtime socket；
-必要时可用 `--target /path/to/runtime.sock` 显式指定。
+`send-peer`/`send-back` 通过客户端自己的消息通道投递，不在终端里代替你输入或按键。
+见 [发送结果](SEND_PEER.md#发送结果)。

@@ -28,8 +28,26 @@ review/reviewer      → peer
 ## 选择 Peer 任务
 
 原来用 `send-peer PAIR` 请求代码审查的脚本，请改用 `send-peer PAIR --code-review`。
-不带该开关时默认请求独立研究。两种方式都支持 `--focus` 和 `--target`，沿用相同的
+不带该开关时默认请求独立研究。两种方式都支持 `--focus`，沿用相同的
 交接文件、归档和 `send-back` 命令。旧回复仍可回传，先按问题和范围核对任务归属。
+
+## 改用原生消息通道
+
+`send-peer` 和 `send-back` 不再向终端输入文字，改为只用 Claude 的消息 socket 和
+`codex queue`。随之有以下变化：
+
+- `--target SOCKET` 已移除，它只能靠终端输入实现。按 Pair 名寻址即可；要发给别的会话，
+  请在该会话里直接给出文件路径。
+- 确定没有发出时，材料留在 inbox，不再需要从 artifacts 复制回来。
+- Codex 会话改由 hook 登记，不再扫描目录或列出候选。**已登记的会话不受影响。** 旧版启动、
+  尚未登记的 Codex 会话不会再被自动认领，可用 `codex resume` 打开。
+- 升级时正在运行的 Codex 会话没有新设置，请在空闲时退出，再用 `ff` 恢复一次，并按提示
+  信任 hook。Claude 会话无需重启。
+- 被共享 daemon 持有的 Codex 会话不再经 daemon 接入，迁移方法见
+  [会话说明](SESSIONS.md)。
+
+回退到旧版本时，已登记的会话仍可恢复；`~/.codex/agents-owl.config.toml` 不会被旧版读取，
+可以删除。
 
 ## 移除自定义启动命令
 

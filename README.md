@@ -152,7 +152,7 @@ agents-owl solo claude|codex [--name NAME] [--fresh]
 agents-owl status [PAIR]
 agents-owl init PAIR [--codex-worker]
 agents-owl session PAIR worker|peer [--codex-worker] [--fresh]
-agents-owl send-peer PAIR [--code-review] [--focus TEXT] [--target SOCKET]
+agents-owl send-peer PAIR [--code-review] [--focus TEXT]
 agents-owl send-back PAIR
 agents-owl archive-worker PAIR
 agents-owl archive-peer PAIR

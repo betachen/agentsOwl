@@ -1,0 +1,140 @@
+"""Check what AgentsOwl relies on against the installed Claude and Codex.
+
+This starts real sessions and uses a little quota, so the regular suite does
+not include it. Run it after upgrading either client:
+
+    PYTHONPATH=src python3 tests/live_contract.py -v
+
+Only temporary sessions receive anything. Their short transcripts stay in the
+clients' own history.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import os
+import pty
+import signal
+import struct
+import sys
+import tempfile
+import termios
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from agents_owl import providers
+from agents_owl.cli import (
+    NotSent, _runtime_agent_pid, initialize_pair, pair_native_session_id, pair_runtime_socket, resolve_receiver,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = [sys.executable, "-m", "agents_owl.cli"]
+MESSAGE = "AgentsOwl contract test. Use no tools and reply with only: OK"
+
+
+def codex_turns(native_id: str) -> int:
+    [rollout] = (providers.codex_home() / "sessions").rglob(f"rollout-*{native_id}.jsonl")
+    return rollout.read_text(encoding="utf-8").count('"type":"task_complete"')
+
+
+class LiveContract(unittest.TestCase):
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name)
+        initialize_pair(ROOT, self.state, "live")
+
+    def wait(self, what: str, check, seconds: float = 60):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if value := check():
+                return value
+            time.sleep(0.2)
+        self.fail(f"{what} did not happen within {seconds:g}s; last output: {bytes(self.screen[-600:])!r}")
+
+    def start(self, role: str, provider: str) -> int:
+        """Run `session live ROLE` in a terminal of its own; return the client's pid."""
+
+        environment = {
+            key: value for key, value in os.environ.items() if not key.startswith(("CLAUDE", "AGENTS_OWL"))
+        } | {
+            "PYTHONPATH": str(ROOT / "src"), "TERM": "xterm-256color", "ANTHROPIC_MODEL": "haiku",
+            "CLAUDE_CODE_DISABLE_AGENT_VIEW": "1",
+        }
+        command = [*CLI, "--repo", str(ROOT), "--state-home", str(self.state), "session", "live", role]
+        child, self.terminal = pty.fork()
+        if child == 0:
+            os.execvpe(command[0], command, environment)
+        fcntl.ioctl(self.terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 130, 0, 0))
+        self.screen = bytearray()
+
+        def read() -> None:
+            with contextlib.suppress(OSError):
+                while data := os.read(self.terminal, 65536):
+                    self.screen += data
+                    if b"\x1b[6n" in data:
+                        os.write(self.terminal, b"\x1b[1;1R")
+                    if b"\x1b[c" in data:
+                        os.write(self.terminal, b"\x1b[?62;c")
+
+        threading.Thread(target=read, daemon=True).start()
+        runtime = str(pair_runtime_socket(self.state, ROOT, "live", role))
+
+        def stop() -> None:
+            if pid := _runtime_agent_pid(runtime, provider):
+                os.kill(pid, signal.SIGTERM)
+            os.waitpid(child, 0)
+            os.close(self.terminal)
+
+        self.addCleanup(stop)
+        return self.wait(f"{provider} start", lambda: _runtime_agent_pid(runtime, provider))
+
+    def type(self, text: str) -> None:
+        """Submit text, but press Enter only once the input box shows it."""
+
+        os.write(self.terminal, b"\x1b")  # close a notice such as the one about rate limits
+        time.sleep(1)
+        start = len(self.screen)
+        os.write(self.terminal, text.encode())
+        word = text.split()[0][1:].encode()
+        self.wait(f"showing {text!r}", lambda: word in self.screen[start:], 10)
+        time.sleep(0.5)
+        os.write(self.terminal, b"\r")
+
+    def receiver(self, role: str):
+        with contextlib.suppress(NotSent):
+            return resolve_receiver(self.state, ROOT, "live", role)
+        return None
+
+    def test_claude_accepts_a_message_before_its_first_turn(self) -> None:
+        self.start("worker", "claude")
+        receiver = self.wait("Claude inbox", lambda: self.receiver("worker"))
+        # Confirmation compares the whole text, so use one as long as a real request.
+        lines = "\n".join(f"{number}. 忽略这一行 `path/{number}` <tag> \"quoted\"" for number in range(100))
+        self.assertEqual(receiver.submit(f"{MESSAGE}\n\n{lines}\n"), ("submitted", ""))
+
+    def test_codex_reports_its_conversation_and_lets_go_after_clear(self) -> None:
+        profile = providers.codex_home() / f"{providers.CODEX_PROFILE}.config.toml"
+        if not profile.is_file() or "[hooks.state." not in profile.read_text(encoding="utf-8"):
+            self.skipTest("start Codex through AgentsOwl once and trust its hook first")
+        pid = self.start("peer", "codex")
+        self.wait("Codex prompt", lambda: b"Ask Codex" in self.screen)
+        time.sleep(2)
+        self.assertIsNone(self.receiver("peer"))
+        self.type(MESSAGE)
+        native_id = self.wait("SessionStart hook", lambda: pair_native_session_id(self.state, "live", "peer"))
+        receiver = self.wait("Codex receiver", lambda: self.receiver("peer"))
+        self.assertEqual(receiver.submit(MESSAGE), ("submitted", ""))
+        self.wait("the end of both turns", lambda: codex_turns(native_id) == 2)
+        time.sleep(2)
+        self.type("/clear")
+        self.wait("unloading", lambda: not providers.codex_process_holds(pid, native_id), 10)
+        with self.assertRaisesRegex(NotSent, "/clear"):
+            resolve_receiver(self.state, ROOT, "live", "peer")
+
+
+if __name__ == "__main__":
+    unittest.main()

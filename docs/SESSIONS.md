@@ -38,8 +38,20 @@ sudo apt install dtach
 
 如果可执行文件不叫 `dtach`，可以设置 `AGENTS_OWL_DTACH_CMD`。
 
-Codex 无需额外配置。首次启动直接运行原生 `codex`；当该会话产生了可识别的
-rollout 后，AgentsOwl 在受保护 PTY 中执行 `codex resume <native-id>`。
+### Codex 的 profile
+
+首次启动 Codex 时，AgentsOwl 创建 `~/.codex/agents-owl.config.toml`，并用
+`codex --profile agents-owl` 启动。只有 AgentsOwl 启动的 Codex 读取它，其他 Codex 会话和
+`config.toml` 不受影响。文件包含两项设置：
+
+- `SessionStart` hook：登记当前打开的是哪个会话。它只写 AgentsOwl 的绑定文件，不输出内容。
+  Codex 会在首次启动时请你审核，选择信任后生效；不信任时会话照常可用，但新会话无法
+  恢复和收信。AgentsOwl 不会替你信任或绕过审核。
+- `thread_unload_delay_secs = 0`：离开的会话立即卸载。默认的 60 秒内，发给旧会话的
+  消息会在后台执行而界面上看不到。
+
+Codex 也会把你在这些会话里选择的模型写入该文件，所以 AgentsOwl 只创建、不覆盖。必要的
+设置缺失（例如移动了 AgentsOwl 目录）时会报错；删除该文件即可重新创建，hook 需重新信任。
 
 恢复 pair 依赖 Claude 的原生历史，而 Claude 默认会清理旧会话；
 需要长期保留时，在 `~/.claude/settings.json` 中调大 `cleanupPeriodDays`（例如 3650）。
@@ -73,22 +85,16 @@ rollout ID 重启；这不会创建新会话。恢复界面默认预览最近约
 
 - Claude：首次启动用 `--session-id` 固定 ID，之后用 `claude --resume <id>`；
   如果上次没有产生任何对话（无 transcript），沿用同一 ID 重新开始。
-- Codex：首次启动直接运行原生 `codex`，让 Codex 自己创建可恢复的 rollout；之后
-  使用该 rollout 的 ID 执行 `codex resume <id>`。如果刚启动后立即退出、尚未产生
-  rollout，下次仍直接启动新的原生 TUI。首次启动时会记录该目录已有的 rollout；
-  之后只会绑定新增且唯一的 rollout，不会按目录最新会话盲目恢复。若出现多个
-  候选，命令会报错，避免把其他会话的上下文接入当前角色。
+- Codex：首次启动直接运行原生 `codex`，会话的第一条消息触发 hook 登记 ID，之后执行
+  `codex resume <id>`。如果没有发过消息就退出，下次仍启动新会话。
 
 在 TUI 内执行 `/clear`、`/new` 或 `/resume` 会切换到另一个原生会话，绑定随之处理：
 
 - Claude 的 transcript 会记录 `/clear` 的来源会话，恢复时自动跟到最新一个；fork 视为
   独立会话，不跟随。
-- Codex 不记录来源。同目录若存在比绑定会话更晚有过对话、且不属于其他角色的会话，
-  恢复前会列出候选，回车选最新一个并更新绑定；非交互环境保持原绑定并给出警告。
-  “更晚”按最后一轮对话的时间判断，不看文件修改时间，因为单纯 resume 也会改写文件。
-- 候选会话仍在执行时，`ff i` / `ff r` 只 attach，不会重启 Codex。
-- `send-peer` / `send-back` 遇到这种未确认的 Codex 绑定会直接报错，不归档也不发送，
-  避免把内容投递到已经离开的会话；先用 `ff i` / `ff r` 选中该 pair 确认即可。
+- Codex 在切换后的第一条消息时触发 hook，绑定随之更新。在那之前绑定仍是旧会话：
+  `send-peer` / `send-back` 会拒绝发送，`ff i` / `ff r` 只 attach、不重启；若此时退出，
+  下次恢复的是旧会话。
 
 AgentsOwl 启动的 Codex（pair 和 solo）都带 `--no-daemon`，需要支持该参数的 Codex 版本：
 
@@ -96,9 +102,9 @@ AgentsOwl 启动的 Codex（pair 和 solo）都带 `--no-daemon`，需要支持�
   看不到也停不掉。加上 `--no-daemon` 后，会话随 TUI 一起结束。
 - 会话内的后台命令和子 agent 不受影响，但它们属于 TUI 进程。因此只要还有后台命令或
   子 agent 在运行，`ff i` / `ff r` 就只 attach，不会为了重绘而重启 Codex。
-- 会话仍被 daemon 持有时，另行打开只会看到 “open in another app”，所以 AgentsOwl 会
-  给出警告并继续通过 daemon 连接。迁移方法：等所有 Codex 会话空闲后执行
-  `codex app-server daemon stop`，再逐个恢复。
+- 会话已在别处打开（包括仍被 daemon 持有）时，AgentsOwl 拒绝启动，不会改经 daemon 连接。
+  迁移方法：等 daemon 中的会话都空闲后执行 `codex app-server daemon stop`，再逐个恢复。
+  这只约束 AgentsOwl 启动的会话，你在别处仍可照常使用 daemon。
 
 绑定关系保存在 `pairs/<PAIR>/native-sessions.json`。需要为某个角色开启全新
 对话时：

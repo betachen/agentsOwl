@@ -53,7 +53,11 @@ class SoloTests(unittest.TestCase):
             runtime_socket, cwd, command, environment = launch.call_args.args
             self.assertEqual(cwd, self.work)
             self.assertEqual(command[0], provider)
-            self.assertEqual(environment, {"PWD": str(self.work)})
+            self.assertEqual(environment.pop("PWD"), str(self.work))
+            # Codex needs a place to record its conversation, not a pair or role.
+            self.assertEqual(
+                set(environment), {"AGENTS_OWL_BINDINGS", "AGENTS_OWL_BINDING_KEY"} if provider == "codex" else set(),
+            )
             self.assertEqual(runtime_socket.parent, self.state / "runtimes")
             self.assertTrue(set(inherited).issubset(launch.call_args.kwargs["remove_environment"]))
         self.assertEqual(list(self.work.iterdir()), [])
@@ -102,16 +106,17 @@ class SoloTests(unittest.TestCase):
         self.assertNotEqual(fresh[2], native_id)
 
     def test_restarted_codex_solo_resumes_the_same_thread(self) -> None:
-        self.assertEqual(self.launched_command("codex"), ["codex", "--no-daemon"])
+        new = ["codex", "--no-daemon", "--profile", "agents-owl"]
+        self.assertEqual(self.launched_command("codex"), new)
         rollout = self.codex_home / "sessions" / "2026" / "01" / "rollout-codex-thread.jsonl"
         rollout.parent.mkdir(parents=True)
-        rollout.write_text(
-            json.dumps({"payload": {"session_id": "codex-thread", "cwd": str(self.work)}})
-            + "\n{}\n",
-            encoding="utf-8",
-        )
-        self.assertEqual(self.launched_command("codex"), ["codex", "resume", "codex-thread", "--no-daemon"])
-        self.assertEqual(self.launched_command("codex", "--fresh"), ["codex", "--no-daemon"])
+        rollout.write_text(json.dumps({"payload": {"session_id": "codex-thread"}}) + "\n{}\n", encoding="utf-8")
+        (self.state / "solo").mkdir(parents=True)
+        (self.state / "solo" / "native-sessions.json").write_text(json.dumps({
+            f"{self.work}::codex::default": {"provider": "codex", "native_session_id": "codex-thread"},
+        }), encoding="utf-8")
+        self.assertEqual(self.launched_command("codex"), ["codex", "resume", "codex-thread", *new[1:]])
+        self.assertEqual(self.launched_command("codex", "--fresh"), new)
 
     def test_directory_provider_and_name_have_independent_runtimes(self) -> None:
         sockets = []

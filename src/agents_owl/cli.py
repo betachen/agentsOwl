@@ -19,17 +19,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from string import Template
-from typing import Any
+from typing import Any, Callable
 
-from .providers import codex_daemon_args
+from .delivery import UNAVAILABLE, UNKNOWN, claude_inbox, post_claude_message, queue_codex_message
+from .providers import codex_args, codex_process_holds, codex_thread_is_held
 from .session_manager import (
     SessionManagerError,
     _atomic_json_write,
     attach_runtime,
-    inject_runtime,
     launch_runtime,
     make_runtime_socket,
-    require_dtach,
     runtime_state,
 )
 
@@ -37,10 +36,6 @@ from .session_manager import (
 PAIR_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 ROLES = ("worker", "peer")
 ARTIFACT_KINDS = {"worker": "worker-handoff", "peer": "peer-response"}
-# Outcomes of handing a prompt to a transport. None of them says that the agent
-# has read the prompt, let alone finished the task.
-SUBMITTED, UNAVAILABLE, UNKNOWN = "submitted", "unavailable", "unknown"
-CODEX_QUEUE_TIMEOUT = 15
 DECISIONS = {"accept", "revise", "reject", "fork", "skip-peer"}
 
 
@@ -376,31 +371,7 @@ def pair_native_session_binding(state_home: Path, pair: str, role: str) -> tuple
         if native_session_owned_elsewhere(path, role, provider, native_id):
             return None
         return provider, native_id
-    baseline = value.get("pending_rollout_ids")
-    if provider != "codex" or not isinstance(baseline, list) or not all(
-        isinstance(item, str) for item in baseline
-    ):
-        return None
-    metadata = read_json_object(pair_root(state_home, pair) / "pair.json", "pair metadata")
-    repo_value = metadata.get("repo")
-    if not isinstance(repo_value, str):
-        return None
-    candidates = {
-        candidate for candidate in codex_rollout_ids(Path(repo_value), require_turn=True) - set(baseline)
-        if not native_session_owned_elsewhere(path, role, provider, candidate)
-    }
-    if len(candidates) != 1:
-        return None
-    native_id = candidates.pop()
-    bindings[role] = {"provider": "codex", "native_session_id": native_id, "created_at": now_iso()}
-    _atomic_json_write(path, bindings)
-    return provider, native_id
-
-
-def require_runtime_target(target: str) -> None:
-    if runtime_state(target) != "running":
-        raise SystemExit(f"error: protected runtime is not running: {target}")
-    require_dtach()
+    return None
 
 
 def _proc_cmdline(pid: int) -> list[str]:
@@ -421,8 +392,8 @@ def _proc_ppid(pid: int) -> int | None:
     return None
 
 
-def _runtime_codex_pid(runtime_socket: str) -> int | None:
-    """Find the Codex process owned by one of our dtach servers."""
+def _runtime_agent_pid(runtime_socket: str, provider: str) -> int | None:
+    """Find the Claude or Codex process owned by one of our dtach servers."""
 
     server_pid: int | None = None
     for entry in Path("/proc").glob("[0-9]*"):
@@ -456,7 +427,7 @@ def _runtime_codex_pid(runtime_socket: str) -> int | None:
             if _proc_ppid(pid) != parent:
                 continue
             command = _proc_cmdline(pid)
-            if command and Path(command[0]).name == "codex":
+            if command and Path(command[0]).name == provider:
                 return pid
             pending.append(pid)
     return None
@@ -488,7 +459,7 @@ def codex_has_background_work(pid: int) -> bool:
             target = descriptor.readlink()
         except OSError:
             continue
-        if target.name.startswith("rollout-") and _codex_turn_state(target)[0] == "active":
+        if target.name.startswith("rollout-") and _codex_turn_state(target) == "active":
             return True
     return False
 
@@ -503,7 +474,7 @@ def replay_idle_codex_runtime(runtime_socket: str) -> bool:
     rollout intact; the dtach shell then exits and can be relaunched normally.
     """
 
-    pid = _runtime_codex_pid(runtime_socket)
+    pid = _runtime_agent_pid(runtime_socket, "codex")
     if pid is None or codex_has_background_work(pid):
         return False
     try:
@@ -527,160 +498,118 @@ def replay_idle_codex_runtime(runtime_socket: str) -> bool:
     return runtime_state(runtime_socket) != "running"
 
 
-def codex_runtime_ready(runtime_socket: str, native_session_id: str) -> bool:
-    """Return whether Codex has written startup state for this runtime."""
-
-    pid = _runtime_codex_pid(runtime_socket)
-    if pid is None:
-        return False
-    try:
-        started_ns = Path(f"/proc/{pid}").stat().st_ctime_ns
-    except OSError:
-        return False
-    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
-    # Recent Codex versions can resume without rewriting the rollout. Accept
-    # their per-thread startup markers too, but never markers from a previous
-    # process or another thread. Snapshots may be ID.sh or ID.<timestamp>.sh.
-    candidates = (
-        lambda: (codex_home / "sessions").rglob(f"*{native_session_id}.jsonl"),
-        lambda: iter([
-            codex_home / "tui-thread-reference-capabilities" / native_session_id,
-            codex_home / "shell_snapshots" / f"{native_session_id}.sh",
-        ]),
-        lambda: (codex_home / "shell_snapshots").glob(f"{native_session_id}.*.sh"),
-    )
-    for paths in candidates:
-        try:
-            for path in paths():
-                try:
-                    if path.is_file() and path.stat().st_mtime_ns >= started_ns:
-                        return True
-                except OSError:
-                    # A marker can disappear while Codex refreshes startup state.
-                    continue
-        except OSError:
-            # One unavailable source must not mask another valid startup marker.
-            continue
-    return False
+class NotSent(Exception):
+    """The message provably did not leave; the reason tells the user what to do."""
 
 
-def wait_for_codex_runtime(runtime_socket: str, native_session_id: str, timeout: float = 45.0) -> bool:
-    """Wait for a resumed Codex TUI to finish its startup handshake."""
+@dataclass(frozen=True)
+class Receiver:
+    """The conversation one pair role has open, resolved before anything is sent."""
 
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if runtime_state(runtime_socket) != "running":
-            return False
-        if codex_runtime_ready(runtime_socket, native_session_id):
-            return True
-        time.sleep(0.1)
-    return codex_runtime_ready(runtime_socket, native_session_id)
+    pair: str
+    role: str
+    provider: str
+    runtime_socket: str
+    native_session_id: str
+    claude_inbox: str | None = None
+
+    def submit(self, message: str) -> tuple[str, str]:
+        if self.claude_inbox:
+            return post_claude_message(self.claude_inbox, self.native_session_id, message)
+        return queue_codex_message(self.native_session_id, message)
 
 
-def queue_codex_prompt(native_session_id: str, prompt: str) -> tuple[str, str]:
-    """Queue a prompt through Codex's native session transport.
+def resolve_receiver(state_home: Path, repo: Path, pair: str, role: str) -> Receiver:
+    """Find where a message to this role goes, or raise NotSent.
 
-    Returns the outcome and the reason for a failure. UNAVAILABLE is reserved
-    for proof that nothing was queued. Everything else is UNKNOWN: Codex may
-    have stored the message before the failure became visible.
+    Codex keeps queued messages for a closed conversation; Claude has no inbox
+    while it is closed. A conversation the user has left must never receive
+    anything: Codex would work on it without showing it.
     """
 
-    executable = shutil.which("codex")
-    if not executable:
-        return UNAVAILABLE, "codex executable not found"
-    try:
-        process = subprocess.Popen(
-            [executable, "queue", "--thread", native_session_id, "--message", prompt],
-            text=True,
-            errors="replace",
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+    provider = role_provider(role, pair_worker_provider(state_home, pair))
+    runtime_socket = str(pair_runtime_socket(state_home, repo, pair, role))
+    running = runtime_state(runtime_socket) == "running"
+    pid = _runtime_agent_pid(runtime_socket, provider) if running else None
+    if running and pid is None:
+        raise NotSent(f"{pair} {role} is still starting; retry when it is ready")
+    if provider == "claude":
+        if pid is None:
+            raise NotSent(f"{pair} {role} is not running; start it with: agents-owl session {pair} {role}")
+        inbox = claude_inbox(pid)
+        if inbox is None:
+            raise NotSent(f"this Claude session of {pair} {role} has no message inbox; restart it with a current version")
+        return Receiver(pair, role, provider, runtime_socket, inbox[1], inbox[0])
+    native_id = pair_native_session_id(state_home, pair, role)
+    if native_id is None:
+        raise NotSent(
+            f"{pair} {role} has no Codex conversation yet. Codex accepts messages only after the first one typed "
+            "into it (and only if you trusted the AgentsOwl hook; check with /hooks)"
         )
-    except OSError as exc:
-        return UNAVAILABLE, f"could not start codex: {exc.strerror or exc}"
-    with process:
-        try:
-            _, stderr = process.communicate(timeout=CODEX_QUEUE_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            return UNKNOWN, f"codex queue timed out after {CODEX_QUEUE_TIMEOUT}s"
-        except (OSError, KeyboardInterrupt) as exc:
-            process.kill()
-            return UNKNOWN, f"codex queue was interrupted ({type(exc).__name__})"
-    if process.returncode == 0:
-        return SUBMITTED, ""
-    reason = f"codex queue exited with {process.returncode}: {stderr.strip()[-500:]}"
-    # Codex rejects unknown arguments before doing any work, for example when
-    # this version has no queue command, and looks the thread up before storing.
-    rejected_arguments = process.returncode == 2 and "For more information, try '--help'" in stderr
-    unknown_thread = (
-        "thread/queue/add failed" in stderr
-        and f"no rollout found for thread id {native_session_id}" in stderr
-    )
-    return (UNAVAILABLE if rejected_arguments or unknown_thread else UNKNOWN), reason
+    if pid is not None and not codex_process_holds(pid, native_id):
+        raise NotSent(
+            f"{pair} {role} left its conversation, for example through /clear, and nothing was typed into the new one yet"
+        )
+    if pid is None and codex_thread_is_held(native_id):
+        raise NotSent(f"the Codex conversation of {pair} {role} is open in a process outside AgentsOwl; close it there")
+    return Receiver(pair, role, provider, runtime_socket, native_id)
 
 
-def resolve_delivery(
-    args: argparse.Namespace, repo: Path, state_home: Path, role: str
-) -> tuple[str, str | None]:
-    """Return the receiving socket and the Codex conversation known to run in it.
-
-    The pair's binding describes only the pair's own runtime. Any other target
-    gets no conversation ID, so the prompt can only go to that socket.
-    """
-
-    own = str(pair_runtime_socket(state_home, repo, args.pair, role))
-    target = own
-    if args.target is not None:
-        if not args.target.strip():
-            raise SystemExit("error: --target is empty; nothing was sent or archived")
-        target = os.path.abspath(args.target)
-        if os.path.realpath(target) == os.path.realpath(own):
-            target = own
-    require_runtime_target(target)
-    binding = pair_native_session_binding(state_home, args.pair, role) if target == own else None
-    if not binding or binding[0] != "codex":
-        return target, None
-    require_current_codex_binding(state_home, args.pair, role, repo, binding[1])
-    return target, binding[1]
-
-
-def deliver_prompt(
-    root: Path, pair: str, event: str, *, kind: str, artifact: Path,
-    target: str, codex_id: str | None, prompt: str, **data: object,
+def deliver(
+    root: Path, event: str, receiver: Receiver, *, artifact: Path, message: str, retry: str, **data: object,
 ) -> None:
-    """Hand over one prompt at most once and record what is known about it."""
+    """Send one message at most once and record what is known about it."""
 
-    status, detail = queue_codex_prompt(codex_id, prompt) if codex_id else (UNAVAILABLE, "")
-    record: dict[str, object] = {"artifact": str(artifact), "target": target, **data}
+    status, detail = receiver.submit(message)
+    record: dict[str, object] = {
+        "artifact": str(artifact), "target": receiver.runtime_socket,
+        "native_session_id": receiver.native_session_id,
+        "transport": "claude-inbox" if receiver.claude_inbox else "codex-queue", "status": status, **data,
+    }
+    recipient = f"{receiver.pair} {receiver.role}"
     if status == UNAVAILABLE:
-        record["transport"] = "pty"
-        recipient = target
-        if detail:
-            record["queue_error"] = detail
-        try:
-            status = SUBMITTED if inject_runtime(target, prompt) else UNKNOWN
-            detail = "the text did not appear in its input box, so Enter was not pressed; a dialog may be open"
-        except (OSError, SessionManagerError, KeyboardInterrupt) as exc:
-            status, detail = UNKNOWN, str(exc) or type(exc).__name__
-    else:
-        record.update(transport="codex-queue", native_session_id=codex_id)
-        recipient = f"Codex conversation {codex_id}"
-    record["status"] = status
+        append_event(root, root.name, f"{event}-unsent", **record, error=detail)
+        raise NotSent(detail)
     if status == UNKNOWN:
-        append_event(root, pair, f"{event}-unknown", **record, error=detail)
+        append_event(root, root.name, f"{event}-unknown", **record, error=detail)
         raise SystemExit(
             f"error: could not confirm that {event} reached {recipient}: {detail}\n"
-            "It may still arrive, so it was not sent again. Check the receiving session first: "
-            "if the text waits in its input box, press Enter there; "
-            "a busy Codex shows a queued message only after its current turn.\n"
-            f"The {kind} is archived: {artifact}\n"
-            f"Only if it did not arrive, copy that file to {root / 'inbox' / f'{kind}.md'} and retry."
+            "It may still arrive, so it was not sent again. Check the receiving session first.\n"
+            f"The material is archived: {artifact}\n"
+            f"Only if it did not arrive, {retry}"
         )
-    append_event(root, pair, event, **record)
+    append_event(root, root.name, event, **record)
     print(f"{event}: submitted to {recipient} ({record['transport']})")
-    print("note: submitted does not mean read or finished; a busy agent picks it up later")
-    print(f"archived {kind}: {artifact}")
+    print("note: submitted does not mean read or finished; a busy or closed agent picks it up later")
+    print(f"archived: {artifact}")
+
+
+def send_inbox(
+    root: Path, state_home: Path, repo: Path, event: str, role: str, kind: str,
+    render: Callable[[Path], str], first_message: str, **data: object,
+) -> None:
+    """Archive an inbox file and send a request about it to a role of the same pair."""
+
+    inbox = root / "inbox" / f"{kind}.md"
+    if not inbox.is_file():
+        raise SystemExit(f"error: missing inbox artifact: {inbox}")
+    try:
+        receiver = resolve_receiver(state_home, repo, root.name, role)
+        artifact = archive_inbox(root, root.name, kind)
+        try:
+            deliver(
+                root, event, receiver, artifact=artifact, message=render(artifact),
+                retry=f"copy that file to {inbox} and retry.", **data,
+            )
+        except NotSent:
+            if not inbox.exists():
+                shutil.move(str(artifact), inbox)
+            raise
+    except NotSent as exc:
+        raise SystemExit(
+            f"error: nothing was sent: {exc}\nThe material is still in {inbox}\n"
+            f"Instead of sending it, you can also type this into the {role} session yourself:\n  {first_message}"
+        ) from exc
 
 
 def latest_artifacts(root: Path, kind: str | None = None, limit: int = 5) -> list[Path]:
@@ -759,9 +688,9 @@ def command_session(args: argparse.Namespace) -> None:
     # Who runs and which conversation it owns come only from the pair's records,
     # so what is running always matches the conversation that messages go to.
     provider = role_provider(role, pair_worker_provider(state_home, args.pair))
+    bindings = root / "native-sessions.json"
     extra, native_id, resumed = native_session_args(
-        root / "native-sessions.json", role, repo, session, provider,
-        fresh=getattr(args, "fresh", False),
+        bindings, role, session, provider, fresh=getattr(args, "fresh", False),
     )
     recent_context = bool(getattr(args, "recent_context", False) and resumed and native_id)
     recent_preview = recent_codex_context(native_id) if recent_context and provider == "codex" else ""
@@ -795,6 +724,7 @@ def command_session(args: argparse.Namespace) -> None:
         "AGENTS_OWL_RUNTIME_SOCKET": str(runtime_socket),
         "AGENTS_OWL_TOOL_ROOT": str(template_path(output_name).parent.parent),
         "AGENTS_OWL_DELIVERABLE": str(output_path),
+        **(codex_binding_environment(bindings, role) if provider == "codex" else {}),
     })
 
 
@@ -835,7 +765,7 @@ def codex_rollout_is_idle(native_session_id: str) -> bool:
         return False
     if not paths:
         return False
-    return _codex_turn_state(paths[-1])[0] == "idle"
+    return _codex_turn_state(paths[-1]) == "idle"
 
 
 def _timestamp(value: object) -> float | None:
@@ -847,15 +777,10 @@ def _timestamp(value: object) -> float | None:
         return None
 
 
-def _codex_turn_state(path: Path) -> tuple[str | None, float | None]:
-    """Return the last turn state and time recorded in a rollout.
-
-    File modification time is not a substitute: merely resuming a conversation
-    appends metadata, which would make an abandoned one look recently used.
-    """
+def _codex_turn_state(path: Path) -> str | None:
+    """Return whether the last turn recorded in a rollout is active or idle."""
 
     state: str | None = None
-    last_turn: float | None = None
     try:
         with path.open(encoding="utf-8", errors="replace") as handle:
             for line in handle:
@@ -866,19 +791,14 @@ def _codex_turn_state(path: Path) -> tuple[str | None, float | None]:
                     state = None
                     continue
                 payload = record.get("payload") if isinstance(record, dict) else None
-                if not isinstance(payload, dict):
-                    continue
-                event_type = payload.get("type")
+                event_type = payload.get("type") if isinstance(payload, dict) else None
                 if event_type == "task_started":
                     state = "active"
                 elif event_type in {"task_complete", "turn_aborted"}:
                     state = "idle"
-                else:
-                    continue
-                last_turn = _timestamp(record.get("timestamp")) or last_turn
     except OSError:
-        return None, None
-    return state, last_turn
+        return None
+    return state
 
 
 def _codex_rollout_info(path: Path, *, require_turn: bool = False) -> tuple[str | None, str | None]:
@@ -896,22 +816,6 @@ def _codex_rollout_info(path: Path, *, require_turn: bool = False) -> tuple[str 
     if not isinstance(native_id, str) or not native_id:
         return None, None
     return native_id, cwd if isinstance(cwd, str) else None
-
-
-def codex_rollout_ids(repo: Path, *, require_turn: bool = False) -> set[str]:
-    """Read native Codex IDs in one directory, including already open sessions."""
-
-    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
-    sessions = codex_home / "sessions"
-    if not sessions.is_dir():
-        return set()
-    ids: set[str] = set()
-    for path in sessions.rglob("rollout-*.jsonl"):
-        native_id, cwd = _codex_rollout_info(path, require_turn=require_turn)
-        if isinstance(cwd, str) and Path(cwd).expanduser().resolve() == repo.resolve():
-            if isinstance(native_id, str) and native_id:
-                ids.add(native_id)
-    return ids
 
 
 def native_session_owned_elsewhere(path: Path, key: str, provider: str, native_session_id: str) -> bool:
@@ -1036,158 +940,6 @@ def recent_codex_context(native_session_id: str, turns: int = 4) -> str:
     return "\n".join(lines)
 
 
-@dataclass(frozen=True)
-class CodexConversation:
-    native_session_id: str
-    path: Path
-    last_turn: float
-    idle: bool
-
-
-def newer_codex_conversations(
-    path: Path, key: str, repo: Path, native_session_id: str
-) -> list[CodexConversation]:
-    """Find conversations used in this directory after the bound one, newest first.
-
-    Codex ``/clear``, ``/new`` and ``/resume`` switch a running TUI to another
-    native thread without telling AgentsOwl, and the rollout does not record
-    which TUI did it. These are therefore candidates, never proof.
-    """
-
-    bindings = read_json_object(path, "native session bindings") if path.is_file() else {}
-    binding = bindings.get(key)
-    known = [_timestamp(binding.get("created_at"))] if isinstance(binding, dict) else []
-    bound_rollouts = _codex_rollout_paths(native_session_id)
-    if bound_rollouts:
-        known.append(_codex_turn_state(bound_rollouts[-1])[1])
-    times = [value for value in known if value is not None]
-    if not times:
-        return []
-    baseline = max(times)
-    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
-    found: dict[str, CodexConversation] = {}
-    for rollout in (codex_home / "sessions").rglob("rollout-*.jsonl"):
-        try:
-            if rollout.stat().st_mtime < baseline:
-                continue
-            with rollout.open(encoding="utf-8") as handle:
-                first = json.loads(handle.readline())
-        except (OSError, ValueError):
-            continue
-        meta = first.get("payload") if isinstance(first, dict) else None
-        if not isinstance(meta, dict):
-            continue
-        native_id, cwd = meta.get("session_id"), meta.get("cwd")
-        if not isinstance(native_id, str) or not native_id or native_id == native_session_id:
-            continue
-        if not isinstance(cwd, str) or Path(cwd).expanduser().resolve() != repo.resolve():
-            continue
-        # Subagents and `codex exec` runs are never a TUI's main conversation.
-        if (
-            meta.get("id", native_id) != native_id
-            or meta.get("thread_source", "user") not in {"user", None}
-            or not isinstance(meta.get("source", ""), str)
-            or meta.get("source") == "exec"
-        ):
-            continue
-        state, last_turn = _codex_turn_state(rollout)
-        if last_turn is None or last_turn <= baseline:
-            continue
-        if native_session_owned_elsewhere(path, key, "codex", native_id):
-            continue
-        current = found.get(native_id)
-        if current is None or current.last_turn < last_turn:
-            found[native_id] = CodexConversation(native_id, rollout, last_turn, state == "idle")
-    return sorted(found.values(), key=lambda item: item.last_turn, reverse=True)
-
-
-def codex_can_replay(path: Path, key: str, repo: Path, native_session_id: str) -> bool:
-    """Return whether restarting the Codex TUI cannot interrupt a turn.
-
-    The TUI may have moved on from the bound conversation, so every newer
-    candidate has to be idle as well.
-    """
-
-    return codex_rollout_is_idle(native_session_id) and all(
-        item.idle for item in newer_codex_conversations(path, key, repo, native_session_id)
-    )
-
-
-def _codex_last_user_text(path: Path, limit: int = 60) -> str:
-    for line in reversed(_tail_jsonl_lines(path)):
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        payload = record.get("payload") if isinstance(record, dict) else None
-        if not isinstance(payload, dict) or payload.get("type") != "message" or payload.get("role") != "user":
-            continue
-        text = " ".join(_codex_message_text(payload).split())
-        if text and not text.startswith("<"):
-            return text if len(text) <= limit else f"{text[:limit]}…"
-    return ""
-
-
-def choose_codex_conversation(
-    path: Path, key: str, repo: Path, native_session_id: str
-) -> tuple[str, bool]:
-    """Ask which conversation to resume when the binding may be outdated.
-
-    Returns the native session id and whether the user confirmed it.
-    """
-
-    newer = newer_codex_conversations(path, key, repo, native_session_id)
-    if not newer:
-        return native_session_id, False
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        print(
-            f"warning: resuming bound Codex conversation {native_session_id}, but "
-            f"{newer[0].native_session_id} was used more recently in {repo}",
-            file=sys.stderr,
-        )
-        return native_session_id, False
-    rows: list[tuple[str, Path | None, float | None, str]] = [
-        (item.native_session_id, item.path, item.last_turn, "") for item in newer
-    ]
-    bound_rollouts = _codex_rollout_paths(native_session_id)
-    bound_path = bound_rollouts[-1] if bound_rollouts else None
-    rows.append((
-        native_session_id, bound_path,
-        _codex_turn_state(bound_path)[1] if bound_path else None, " (currently bound)",
-    ))
-    print("Newer Codex conversations exist here (/clear, /new and /resume inside Codex switch to another one):")
-    for index, (native_id, rollout, last_turn, note) in enumerate(rows, 1):
-        when = datetime.fromtimestamp(last_turn).strftime("%Y-%m-%d %H:%M") if last_turn else "unknown time"
-        print(f"{index:>3}  {when}  {native_id}{note}")
-        text = _codex_last_user_text(rollout) if rollout else ""
-        if text:
-            print(f"     last message: {text}")
-    choice = input(f"Resume [1-{len(rows)}, q; Enter=1 newest]: ").strip() or "1"
-    if choice.lower() == "q":
-        raise SystemExit(0)
-    try:
-        index = int(choice)
-    except ValueError as exc:
-        raise SessionManagerError(f"invalid selection: {choice}") from exc
-    if index < 1 or index > len(rows):
-        raise SessionManagerError(f"selection out of range: {index}")
-    return rows[index - 1][0], True
-
-
-def require_current_codex_binding(state_home: Path, pair: str, role: str, repo: Path, native_id: str) -> None:
-    """Refuse to queue a prompt into a conversation the TUI probably left."""
-
-    path = pair_root(state_home, pair) / "native-sessions.json"
-    newer = newer_codex_conversations(path, role, repo, native_id)
-    if newer:
-        raise SystemExit(
-            f"error: {pair} {role} is bound to Codex conversation {native_id}, but "
-            f"{newer[0].native_session_id} was used more recently (for example after /clear); "
-            f"nothing was sent or archived. Run `ff {'i' if role == 'worker' else 'r'}` and select "
-            "this pair to confirm the conversation, then retry"
-        )
-
-
 def _claude_last_turn(path: Path) -> float:
     for line in reversed(_tail_jsonl_lines(path)):
         try:
@@ -1253,7 +1005,7 @@ def current_claude_session(path: Path, key: str, native_session_id: str) -> str:
 
 
 def native_session_args(
-    path: Path, key: str, repo: Path, native_name: str, provider: str, *, fresh: bool = False
+    path: Path, key: str, native_name: str, provider: str, *, fresh: bool = False
 ) -> tuple[list[str], str | None, bool]:
     """Bind one pair role or solo slot to a provider-native session across restarts.
 
@@ -1268,7 +1020,6 @@ def native_session_args(
         native_id = value if isinstance(value, str) and value else None
     if native_id and native_session_owned_elsewhere(path, key, provider, native_id):
         native_id = None
-    confirmed = False
     if provider == "claude":
         if native_id:
             native_id = current_claude_session(path, key, native_id)
@@ -1276,57 +1027,58 @@ def native_session_args(
         native_id = native_id or str(uuid.uuid4())
         extra = ["--resume", native_id] if resumed else ["--session-id", native_id, "--name", native_name]
     else:
+        # A new conversation has no ID yet; the hook in the Codex profile records
+        # it with the first message, and again after /clear, /new and /resume.
         resumed = native_id is not None and codex_rollout_exists(native_id)
-        if resumed:
-            native_id, confirmed = choose_codex_conversation(path, key, repo, native_id)
-        if not resumed:
-            native_id = None
-            baseline = stored.get("pending_rollout_ids") if isinstance(stored, dict) else None
-            valid_baseline = isinstance(baseline, list) and all(isinstance(item, str) for item in baseline)
-            if (
-                not fresh and isinstance(stored, dict) and stored.get("provider") == "codex"
-                and valid_baseline
-            ):
-                candidates = {
-                    candidate for candidate in codex_rollout_ids(repo, require_turn=True) - set(baseline)
-                    if not native_session_owned_elsewhere(path, key, provider, candidate)
-                }
-                if len(candidates) > 1:
-                    raise SessionManagerError(
-                        "multiple new Codex rollouts appeared since this session started; "
-                        "cannot safely choose one to resume"
-                    )
-                if candidates:
-                    native_id = candidates.pop()
-                    resumed = True
-            if not resumed and (
-                fresh or not valid_baseline or stored.get("provider") != "codex"
-            ):
-                # Snapshot IDs before the first native TUI starts. An existing
-                # session in this repository is never a candidate for this slot.
-                sessions[key] = {
-                    "provider": "codex",
-                    "pending_rollout_ids": sorted(codex_rollout_ids(repo)),
-                    "created_at": now_iso(),
-                }
-                _atomic_json_write(path, sessions)
-        # A brand-new Codex TUI must create its own rollout. An app-server
-        # thread/start ID cannot be resumed until it has a first turn.
-        extra = ["resume", native_id] if resumed else []
-        extra += codex_daemon_args(native_id if resumed else None)
+        native_id = native_id if resumed else None
+        extra = codex_args(native_id)
     if native_id is None:
-        if provider != "codex" and key in sessions:
+        if key in sessions:
             sessions.pop(key)
             _atomic_json_write(path, sessions)
     elif (
-        confirmed
-        or not isinstance(stored, dict)
+        not isinstance(stored, dict)
         or stored.get("native_session_id") != native_id
         or stored.get("provider") != provider
     ):
         sessions[key] = {"provider": provider, "native_session_id": native_id, "created_at": now_iso()}
         _atomic_json_write(path, sessions)
     return extra, native_id, resumed
+
+
+def codex_binding_environment(path: Path, key: str) -> dict[str, str]:
+    """Tell the hook of one Codex session where its conversation is recorded."""
+
+    return {"AGENTS_OWL_BINDINGS": str(path), "AGENTS_OWL_BINDING_KEY": key}
+
+
+def command_codex_session(_: argparse.Namespace) -> None:
+    """Record the conversation a managed Codex TUI has open; run by its hook.
+
+    Codex runs the hook with the first message of a conversation, not at once.
+    It adds any output to the conversation, so this prints nothing.
+    """
+
+    bindings, key = os.environ.get("AGENTS_OWL_BINDINGS"), os.environ.get("AGENTS_OWL_BINDING_KEY")
+    try:
+        payload = json.load(sys.stdin)
+    except ValueError:
+        return
+    if not bindings or not key or not isinstance(payload, dict):
+        return
+    native_id = payload.get("session_id")
+    # Conversations without a transcript cannot be resumed or receive messages.
+    if not isinstance(native_id, str) or not native_id or not payload.get("transcript_path"):
+        return
+    path = Path(bindings)
+    if native_session_owned_elsewhere(path, key, "codex", native_id):
+        return
+    sessions = read_json_object(path, "native session bindings") if path.is_file() else {}
+    current = sessions.get(key)
+    if isinstance(current, dict) and current.get("native_session_id") == native_id:
+        return
+    sessions[key] = {"provider": "codex", "native_session_id": native_id, "created_at": now_iso()}
+    _atomic_json_write(path, sessions)
 
 
 def command_solo(args: argparse.Namespace) -> None:
@@ -1350,17 +1102,16 @@ def command_solo(args: argparse.Namespace) -> None:
         return
     # Same directory + provider + name means the same native conversation.
     bindings = state_home / "solo" / "native-sessions.json"
-    extra, _, resumed = native_session_args(
-        bindings, f"{repo}::{args.provider}::{name}", repo, f"solo {name}", args.provider,
-        fresh=args.fresh,
-    )
+    key = f"{repo}::{args.provider}::{name}"
+    extra, _, resumed = native_session_args(bindings, key, f"solo {name}", args.provider, fresh=args.fresh)
     print(f"{'resuming' if resumed else 'starting'} solo {args.provider} ({name}) in {repo}", flush=True)
     print("Ctrl+\\ to detach; repeat this command to reconnect.", flush=True)
     # Do not inherit managed-session hooks/roles or collaboration context. The
     # normal provider executable handles its own settings and project rules.
     inherited_context = tuple(key for key in os.environ if key.startswith("AGENTS_OWL_"))
     launch_runtime(
-        runtime_socket, repo, [args.provider, *extra], {"PWD": str(repo)},
+        runtime_socket, repo, [args.provider, *extra],
+        {"PWD": str(repo), **(codex_binding_environment(bindings, key) if args.provider == "codex" else {})},
         remove_environment=inherited_context,
     )
 
@@ -1371,58 +1122,60 @@ def command_send_peer(args: argparse.Namespace) -> None:
     if focus == "":
         raise SystemExit("error: --focus must contain a question or requirement")
     root, metadata = require_pair(repo, state_home, args.pair)
-    target, codex_id = resolve_delivery(args, repo, state_home, "peer")
-    if codex_id and not wait_for_codex_runtime(target, codex_id):
-        raise SystemExit("error: peer Codex runtime is still starting; handoff was not archived")
-    # Select instructions per request, before consuming the handoff.
     mode = "code-review" if args.code_review else "research"
     request = template("peer-prompt.md")
     guidance = template_path(f"{mode}.md").read_text(encoding="utf-8").strip()
     response = template_path("peer-response.md")
-    artifact = archive_inbox(root, args.pair, "worker-handoff")
-    prompt = request.safe_substitute(
-        pair=args.pair,
-        repo=str(repo),
-        mode_guidance=guidance,
-        request_ref=f"{mode} / {artifact.name}",
-        artifact_path=str(artifact),
-        peer_output_path=str(root / "inbox" / "peer-response.md"),
-        peer_template_path=str(response),
-        policy_files=policy_text(repo, metadata),
-        coordinator_focus=(
-            f"## Coordinator focus\n\n{focus}\n\n## End of coordinator focus\n"
-            if focus else ""
-        ),
-        response_format=(
-            "Answer the coordinator's questions first, in order, using the requested language and format.\n"
-            "Use the following as guidance, not mandatory headings:"
-            if focus else "Use the structure in:"
-        ),
-    )
-    deliver_prompt(
-        root, args.pair, "send-peer", kind="worker-handoff", artifact=artifact,
-        target=target, codex_id=codex_id, prompt=prompt, mode=mode, **({"focus": focus} if focus else {}),
+    output = root / "inbox" / "peer-response.md"
+
+    def render(artifact: Path) -> str:
+        return request.safe_substitute(
+            pair=args.pair,
+            repo=str(repo),
+            mode_guidance=guidance,
+            request_ref=f"{mode} / {artifact.name}",
+            artifact_path=str(artifact),
+            peer_output_path=str(output),
+            peer_template_path=str(response),
+            policy_files=policy_text(repo, metadata),
+            coordinator_focus=(
+                f"## Coordinator focus\n\n{focus}\n\n## End of coordinator focus\n"
+                if focus else ""
+            ),
+            response_format=(
+                "Answer the coordinator's questions first, in order, using the requested language and format.\n"
+                "Use the following as guidance, not mandatory headings:"
+                if focus else "Use the structure in:"
+            ),
+        )
+
+    send_inbox(
+        root, state_home, repo, "send-peer", "peer", "worker-handoff", render,
+        f"As the peer of pair {args.pair}, handle {root / 'inbox' / 'worker-handoff.md'} "
+        f"({mode}, guidance: {template_path(f'{mode}.md')}) and write the reply to {output}",
+        mode=mode, **({"focus": focus} if focus else {}),
     )
 
 
 def command_send_back(args: argparse.Namespace) -> None:
     repo, state_home = context(args)
     root, metadata = require_pair(repo, state_home, args.pair)
-    target, codex_id = resolve_delivery(args, repo, state_home, "worker")
     request = template("revision-prompt.md")
     handoff = template_path("worker-handoff.md")
-    artifact = archive_inbox(root, args.pair, "peer-response")
-    prompt = request.safe_substitute(
-        pair=args.pair,
-        repo=str(repo),
-        artifact_path=str(artifact),
-        worker_output_path=str(root / "inbox" / "worker-handoff.md"),
-        worker_template_path=str(handoff),
-        policy_files=policy_text(repo, metadata),
-    )
-    deliver_prompt(
-        root, args.pair, "send-back", kind="peer-response", artifact=artifact,
-        target=target, codex_id=codex_id, prompt=prompt,
+
+    def render(artifact: Path) -> str:
+        return request.safe_substitute(
+            pair=args.pair,
+            repo=str(repo),
+            artifact_path=str(artifact),
+            worker_output_path=str(root / "inbox" / "worker-handoff.md"),
+            worker_template_path=str(handoff),
+            policy_files=policy_text(repo, metadata),
+        )
+
+    send_inbox(
+        root, state_home, repo, "send-back", "worker", "peer-response", render,
+        f"As the worker of pair {args.pair}, assess the peer feedback in {root / 'inbox' / 'peer-response.md'}",
     )
 
 
@@ -1528,10 +1281,13 @@ def command_sessions(args: argparse.Namespace) -> None:
             pair_native_session_id(state_home, selected.pair, selected.role)
             if selected.provider == "codex" else None
         )
-        bindings = pair_root(state_home, selected.pair) / "native-sessions.json"
+        pid = _runtime_agent_pid(selected.runtime_socket, "codex") if native_id else None
+        # Restart only what the user is looking at, never after /clear.
         if not (
             native_id
-            and codex_can_replay(bindings, selected.role, selected.repo, native_id)
+            and pid is not None
+            and codex_process_holds(pid, native_id)
+            and codex_rollout_is_idle(native_id)
             and replay_idle_codex_runtime(selected.runtime_socket)
         ):
             # A live runtime is already showing the native TUI. Do not inject
@@ -1607,7 +1363,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     send_peer = sub.add_parser("send-peer", help="request independent research (default) or a code review")
     send_peer.add_argument("pair")
-    send_peer.add_argument("--target", help="runtime socket that must receive this; defaults to the pair peer runtime")
     send_peer.add_argument(
         "--code-review", action="store_true",
         help="review a code change for this request only (default: independent research)",
@@ -1617,8 +1372,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     send_back = sub.add_parser("send-back", help="archive peer response and send bounded feedback to worker")
     send_back.add_argument("pair")
-    send_back.add_argument("--target", help="runtime socket that must receive this; defaults to the pair worker runtime")
     send_back.set_defaults(func=command_send_back)
+
+    codex_session = sub.add_parser("codex-session")  # internal: run by the hook in the Codex profile
+    codex_session.set_defaults(func=command_codex_session)
 
     for role, kind in ARTIFACT_KINDS.items():
         archive = sub.add_parser(f"archive-{role}", help=f"move inbox/{kind}.md into timestamped artifacts")

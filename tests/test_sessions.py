@@ -4,14 +4,13 @@ import contextlib
 import io
 import socket
 import tempfile
-import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 from agents_owl.cli import build_parser, main, pair_runtime_socket
 from agents_owl.session_manager import (
-    attach_runtime, inject_runtime, launch_runtime, make_runtime_socket, runtime_state,
+    attach_runtime, launch_runtime, make_runtime_socket, runtime_state,
 )
 
 
@@ -81,62 +80,6 @@ class RuntimeTests(unittest.TestCase):
             ["dtach", "-a", "/tmp/agent.sock", "-z", "-r", "ctrl_l"],
             "/tmp/agent.sock",
         )
-
-    def inject(self, prompt: str, screen: str) -> tuple[bool, list[str]]:
-        """Inject into a stand-in dtach server whose terminal then draws screen."""
-
-        path = self.root / "inject.sock"
-        path.unlink(missing_ok=True)
-        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.addCleanup(server.close)
-        server.bind(str(path))
-        server.listen()
-        pasted, pushed = threading.Event(), []
-
-        def serve() -> None:
-            server.accept()[0].close()  # runtime_state probe
-            viewer, _ = server.accept()
-            with viewer:
-                if viewer.recv(10) == bytes((1, 0)) + bytes(8) and pasted.wait(5):
-                    viewer.sendall(screen.encode())
-                    viewer.recv(1)  # until the client leaves
-
-        def push(_: list[str], target: str, text: str) -> None:
-            self.assertEqual(target, str(path))
-            pushed.append(text)
-            pasted.set()
-
-        thread = threading.Thread(target=serve, daemon=True)
-        thread.start()
-        with patch("agents_owl.session_manager.require_dtach", return_value=["dtach"]), patch(
-            "agents_owl.session_manager._push_input", side_effect=push
-        ), patch("agents_owl.session_manager.PASTE_ECHO_TIMEOUT", 0.4):
-            result = inject_runtime(str(path), prompt)
-        thread.join(5)
-        return result, pushed
-
-    def test_prompt_is_submitted_once_its_text_is_visible(self) -> None:
-        prompt = "请复核 this handoff\n\n1. first\nWrite to /state/inbox/peer-response.md"
-        for screen in (
-            "\x1b[2K\x1b[1;32mWrite to\x1b[0m /state/inbox/\r\n\x1b[3Cpeer-response.md\x1b[?25h",
-            "\x1b[7m[Pasted text #4 +3 lines]\x1b[0m",
-            f"[Pasted Content {len(prompt)} chars]",
-        ):
-            with self.subTest(screen=screen):
-                self.assertEqual(
-                    self.inject(prompt, screen), (True, [f"\x1b[200~{prompt}\x1b[201~", "\r"]),
-                )
-
-    def test_enter_is_not_pressed_when_the_text_does_not_appear(self) -> None:
-        for screen in ("Would you like to run this command? 1. Yes 2. No", "[Pasted text #1 +99 lines]", ""):
-            with self.subTest(screen=screen):
-                result, pushed = self.inject("line one\nline two of the request", screen)
-                self.assertFalse(result)
-                self.assertNotIn("\r", pushed)
-
-    def test_prompt_cannot_leave_bracketed_paste(self) -> None:
-        _, pushed = self.inject("before\x1b[201~\ryes", "")
-        self.assertEqual(pushed, ["\x1b[200~before[201~\ryes\x1b[201~"])
 
     def test_launch_uses_default_dtach_detach_character(self) -> None:
         socket_path = self.root / "launch.sock"
