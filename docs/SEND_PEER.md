@@ -134,7 +134,7 @@ ff send builder --file handoff.md
   不是身份验证。
 
 副本保存在收件 Pair 的 `artifacts/<timestamp>-message.md`，其 `events.jsonl` 另记
-`sender`、`source` 和 `sha256`。确定没有发出时不留副本，原文件不变。
+`sender` 和 `sent_file`（原文件路径）。确定没有发出时不留副本，原文件不变。
 
 ## 发送结果
 
@@ -157,7 +157,7 @@ ff send builder --file handoff.md
 收件会话不在运行时，两家不同：Codex 的队列会保留消息，恢复会话后处理；Claude 没有
 离线队列，命令报 `nothing was sent`。AgentsOwl 不自行暂存、重试或补发。
 
-结果记录在 Pair 的 `events.jsonl`，包括 `target`、`native_session_id`、`transport` 和
+结果记录在 Pair 的 `events.jsonl`，包括 `artifact`、`sha256`、`target`、`native_session_id`、`transport` 和
 `status`；`send-peer` 另记 `mode`，提供了 `--focus` 时还会记录 `focus`。
 
 ## 文件流向

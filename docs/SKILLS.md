@@ -63,7 +63,8 @@ Worker 将本轮交接写入 `inbox/worker-handoff.md`。请它“发给 Peer �
 两种方式都支持 `--focus`，用法见[交接说明](SEND_PEER.md)。
 
 Peer 将带有本轮交接标识的回复写入 `inbox/peer-response.md`。只有获得发送授权才
-执行 `send-peer` 或 `send-back`。收到反馈后，Worker 先核对任务，再按原有授权处理。
+执行 `send-peer` 或 `send-back`。说“把这个结论告诉 builder”时，它把材料写成文件并用
+`send` 发给那个 Pair，每次都需要你开口。收到反馈后，Worker 先核对任务，再按原有授权处理。
 不会自行启动循环复核，也不会把 Peer 的建议当成开发 gate。
 
 Skill 采用 `skill-creator` 的按场景加载方式，将细节交给仓库已有模板和文档，

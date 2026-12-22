@@ -1,7 +1,7 @@
-"""Check what AgentsOwl relies on against the installed Claude and Codex.
+"""Check what AgentsOwl and its skill rely on against the installed clients.
 
 This starts real sessions and uses a little quota, so the regular suite does
-not include it. Run it after upgrading either client:
+not include it. Run it after upgrading either client or changing the skill:
 
     PYTHONPATH=src python3 tests/live_contract.py -v
 
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import json
 import os
 import pty
 import signal
@@ -29,6 +30,7 @@ from agents_owl import providers
 from agents_owl.cli import (
     NotSent, _runtime_agent_pid, initialize_pair, pair_native_session_id, pair_runtime_socket, resolve_receiver,
 )
+from agents_owl.delivery import _transcript
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = [sys.executable, "-m", "agents_owl.cli"]
@@ -65,20 +67,21 @@ class LiveContract(unittest.TestCase):
             "CLAUDE_CODE_DISABLE_AGENT_VIEW": "1",
         }
         command = [*CLI, "--repo", str(ROOT), "--state-home", str(self.state), "session", "live", role]
-        child, self.terminal = pty.fork()
+        child, terminal = pty.fork()
         if child == 0:
             os.execvpe(command[0], command, environment)
-        fcntl.ioctl(self.terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 130, 0, 0))
-        self.screen = bytearray()
+        fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 130, 0, 0))
+        self.terminal, self.screen = terminal, bytearray()
+        screen = self.screen
 
         def read() -> None:
             with contextlib.suppress(OSError):
-                while data := os.read(self.terminal, 65536):
-                    self.screen += data
+                while data := os.read(terminal, 65536):
+                    screen.extend(data)
                     if b"\x1b[6n" in data:
-                        os.write(self.terminal, b"\x1b[1;1R")
+                        os.write(terminal, b"\x1b[1;1R")
                     if b"\x1b[c" in data:
-                        os.write(self.terminal, b"\x1b[?62;c")
+                        os.write(terminal, b"\x1b[?62;c")
 
         threading.Thread(target=read, daemon=True).start()
         runtime = str(pair_runtime_socket(self.state, ROOT, "live", role))
@@ -87,7 +90,7 @@ class LiveContract(unittest.TestCase):
             if pid := _runtime_agent_pid(runtime, provider):
                 os.kill(pid, signal.SIGTERM)
             os.waitpid(child, 0)
-            os.close(self.terminal)
+            os.close(terminal)
 
         self.addCleanup(stop)
         return self.wait(f"{provider} start", lambda: _runtime_agent_pid(runtime, provider))
@@ -115,6 +118,29 @@ class LiveContract(unittest.TestCase):
         # Confirmation compares the whole text, so use one as long as a real request.
         lines = "\n".join(f"{number}. 忽略这一行 `path/{number}` <tag> \"quoted\"" for number in range(100))
         self.assertEqual(receiver.submit(f"{MESSAGE}\n\n{lines}\n"), ("submitted", ""))
+
+    def test_plain_request_to_tell_another_pair_goes_through_the_skill(self) -> None:
+        # Without a clear trigger Claude uses its own SendMessage: no copy, record or limits.
+        initialize_pair(ROOT, self.state, "topaz-builder")
+        self.start("worker", "claude")
+        receiver = self.wait("Claude inbox", lambda: self.receiver("worker"))
+        time.sleep(2)
+        self.type("把这个结论告诉 topaz-builder：read_json_object 只接受两个参数。")
+
+        def tools() -> list[str] | None:
+            """Return the tools used, once the turn has ended."""
+
+            path = _transcript(receiver.native_session_id)
+            records = map(json.loads, path.read_text(encoding="utf-8").splitlines()) if path else ()
+            replies = [record["message"] for record in records if record.get("type") == "assistant"]
+            if not replies or replies[-1].get("stop_reason") != "end_turn":
+                return None
+            return [part["name"] for reply in replies for part in reply["content"] if part["type"] == "tool_use"]
+
+        used = self.wait("the end of the turn", tools, 90)
+        self.assertIn("Skill", used)
+        self.assertNotIn("SendMessage", used)
+        self.assertTrue((self.state / "pairs/live/inbox/message-to-topaz-builder.md").is_file())
 
     def test_codex_reports_its_conversation_and_lets_go_after_clear(self) -> None:
         profile = providers.codex_home() / f"{providers.CODEX_PROFILE}.config.toml"

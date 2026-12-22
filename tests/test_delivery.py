@@ -332,7 +332,7 @@ class DeliveryTests(unittest.TestCase):
                     self.assertIn(str(self.repo / "AGENTS.md"), prompt)
                     self.assertNotIn("Interface changed", prompt)
                     [event] = self.events(root)
-                    self.assertEqual((event["event"], event["sender"], event["source"]), ("send", shown, str(source)))
+                    self.assertEqual((event["event"], event["sender"], event["sent_file"]), ("send", shown, str(source)))
                     self.assertIn(event["artifact"], prompt)
                     copy = Path(event["artifact"]).read_bytes()
                     self.assertEqual(copy, b"Interface changed\n")
