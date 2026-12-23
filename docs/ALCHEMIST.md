@@ -21,7 +21,7 @@ Alchemist 的 `.agents-owl.json` 指定协作提示中的文件列表。列表�
 在 Alchemist 仓库根目录使用已配置的 `ff` 别名。
 
 ```text
-ff                      列出全部 Alchemist pair，1 进入 worker，1p 进入 peer
+ff                      列出全部 Alchemist pair，方向键选择，回车进入
 ff i                    只列 worker
 ff r                    只列 peer
 ff init PAIR            新建 pair；加 --codex-worker 改用 Codex worker / Claude peer

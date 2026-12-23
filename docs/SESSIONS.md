@@ -64,7 +64,7 @@ Codex 也会把你在这些会话里选择的模型写入该文件，所以 Agen
 ```bash
 ff init PAIR            # 新建 pair，只需一次
 ff session PAIR worker  # 启动、恢复或接入该 pair 的一个角色
-ff                      # 每个 pair 一行，1 进入 worker，1p 进入 peer
+ff                      # 每个 pair 一行，方向键选择，回车进入
 ff i                    # 只列 worker
 ff r                    # 只列 peer
 ```
@@ -121,7 +121,7 @@ agents-owl session PAIR worker --fresh
 查看 pair 状态时名称可以省略：
 
 ```bash
-ff status       # 编号选择当前仓库的 pair
+ff status       # 从当前仓库的 pair 中选择
 ff status NAME  # 仍支持明确指定
 ```
 
@@ -155,12 +155,19 @@ agents-owl sessions --global   # 包含其他项目的 pair
   #  pair        worker           peer
   1  builder     claude running   codex  exited
   2  maintain02  claude exited    codex  exited
-Open [1-2, add p for peer, q]:
+
+↑↓/number pair   ←→ worker/peer   Enter open   q quit
 ```
 
-交互终端中输入 `1` 进入第 1 行的 worker，`1p` 进入它的 peer；pipe 或脚本环境只输出列表。
-`ff i` / `ff r` 只显示 worker 或 peer 一列，编号直接进入该角色。`--provider` 筛掉的一侧留空，
-此时编号进入该行显示的那一侧。
+选中的会话显示为反色色块，开始时停在第一行的 worker：
+
+- `↑` / `↓` 换 pair，`←` / `→` 换 worker 或 peer，回车进入；
+- 输入编号跳到该行，`p` 移到 peer，因此 `1p` 加回车进入第 1 行的 peer；
+- `q`、`Ctrl+C` 或 `Ctrl+D` 退出，不进入任何会话。
+
+列表在原位置重画，不占用全屏；窗口太矮时随选择滚动。pipe、脚本环境或 `TERM=dumb` 只输出
+列表，此时用 `ff session PAIR worker|peer` 进入。`ff i` / `ff r` 只显示 worker 或 peer 一列。
+`--provider` 筛掉的一侧留空，不能选中。`ff status` 使用同一张表，只选择 pair。
 
 worker 正在运行的 pair 排在前面；只有 peer 在运行的 pair 与未运行的一样，保留原有顺序。
 `ff r` 只列 peer，所以按 peer 是否运行排序。编号从 1 连续排列，选择使用本次显示的同一份
@@ -168,7 +175,8 @@ worker 正在运行的 pair 排在前面；只有 peer 在运行的 pair 与未�
 
 worker 正在运行时，编号、pair 名和运行中的会话加粗显示为绿色；只有 peer 在运行时，编号、
 pair 名和 peer 显示为粉色；未运行的不着色。`ff r` 只列 peer，运行中的都是粉色。
-重定向或管道输出不含颜色控制字符；设置 `NO_COLOR=1` 或 `TERM=dumb` 可关闭颜色。
+重定向或管道输出不含颜色控制字符；设置 `NO_COLOR=1` 可关闭颜色，选中的
+色块仍会显示。
 `running` 表示 runtime 可连接，不代表 agent 此刻一定正在执行任务。
 
 状态含义：

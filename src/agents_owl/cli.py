@@ -22,6 +22,7 @@ from string import Template
 from typing import Any, Callable
 
 from .delivery import UNAVAILABLE, UNKNOWN, claude_inbox, post_claude_message, queue_codex_message
+from .picker import can_pick, pick
 from .providers import codex_args, codex_process_holds, codex_thread_is_held
 from .session_manager import (
     SessionManagerError,
@@ -265,13 +266,16 @@ def pair_worker_provider(state_home: Path, pair: str) -> str:
 
 
 def choose_pair(repo: Path, state_home: Path) -> str:
-    rows = print_pair_table(pair_runtime_records(state_home, repo=repo, provider=None, role=None))
-    if not rows:
+    table = pair_table(pair_runtime_records(state_home, repo=repo, provider=None, role=None))
+    if not table.rows:
         raise SessionManagerError(f"no initialized pairs for {repo}; run: agents-owl init PAIR")
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        raise SessionManagerError("a pair selector is required outside an interactive terminal")
-    index, _ = read_choice(f"Select pair [1-{len(rows)}, q]: ", len(rows))
-    return rows[index][0].pair
+    if not can_pick():
+        table.print()
+        raise SessionManagerError("name the pair; choosing one needs an interactive terminal")
+    choice = pick(table.lines, [["pair"]] * len(table.rows), "↑↓/number pair   Enter show   q quit")
+    if choice is None:
+        raise SystemExit(0)
+    return table.rows[choice[0]][0].pair
 
 
 def append_event(root: Path, pair: str, event: str, **data: object) -> None:
@@ -1246,94 +1250,91 @@ GREEN = "1;32"
 PINK = "1;38;5;213"
 
 
-def paint(text: str, color: str | None) -> str:
-    """Color text only on color-capable terminal output."""
+def paint(text: str, color: str | None, *, selected: bool = False) -> str:
+    """Color text on capable terminals; a selected text becomes a block of its color."""
 
-    if (
-        color
-        and sys.stdout.isatty()
-        and os.environ.get("TERM") != "dumb"
-        and not os.environ.get("NO_COLOR")
-    ):
-        return f"\033[{color}m{text}\033[0m"
-    return text
+    if not sys.stdout.isatty() or os.environ.get("TERM") == "dumb":
+        return text
+    codes = [color] if color and not os.environ.get("NO_COLOR") else []
+    if selected:
+        codes.append("7")
+    return f"\033[{';'.join(codes)}m{text}\033[0m" if codes else text
 
 
-def print_pair_table(
-    records: list[PairRuntimeRecord], *, show_project: bool = False,
-) -> list[list[PairRuntimeRecord]]:
-    """Print one line per pair and return its listed sessions in the same order.
+@dataclass(frozen=True)
+class PairTable:
+    """One line per pair, with the states of the moment it was made."""
 
-    The worker comes first in each returned row, unless only the peer is listed.
-    """
+    # The worker comes first in each row, unless only the peer is listed.
+    rows: list[list[PairRuntimeRecord]]
+    states: dict[PairRuntimeRecord, str]
+    show_project: bool
 
-    if not records:
-        print("no pairs")
-        return []
+    def lines(self, selected_row: int | None = None, selected_column: str = "") -> list[str]:
+        """Render the header and all rows; the column is a role or "pair"."""
+
+        roles = [role for role in ROLES if any(record.role == role for record in self.states)]
+        pair_width = max(len("pair"), *(len(row[0].pair) for row in self.rows))
+        cell_width = len("claude orphaned")
+        header = "  ".join([f"{'#':>3}", f"{'pair':<{pair_width}}", *(f"{role:<{cell_width}}" for role in roles)])
+        lines = [f"{header}  project" if self.show_project else header.rstrip()]
+        for index, row in enumerate(self.rows):
+            running = [record.role for record in row if self.states[record] == "running"]
+            # Green follows the worker; pink marks a pair with only its peer running.
+            color = GREEN if "worker" in running else PINK if running else None
+
+            def cell(text: str, width: int, column: str, cell_color: str | None) -> str:
+                if index == selected_row and column == selected_column:
+                    return paint(f"{text:<{width}}", cell_color, selected=True)
+                return paint(text, cell_color) + " " * (width - len(text))
+
+            line = cell(f"{index + 1:>3}  {row[0].pair}", pair_width + 5, "pair", color)
+            for role in roles:
+                record = next((item for item in row if item.role == role), None)
+                text = f"{record.provider:<6} {self.states[record]}" if record else ""
+                line += "  " + cell(text, cell_width, role, color if role in running else None)
+            lines.append(f"{line}  {row[0].repo.name}" if self.show_project else line.rstrip())
+        return lines
+
+    def print(self) -> None:
+        print("\n".join(self.lines()) if self.rows else "no pairs")
+
+
+def pair_table(records: list[PairRuntimeRecord], *, show_project: bool = False) -> PairTable:
     # Snapshot states once: the displayed numbering must remain valid even if
     # a runtime exits while the user is choosing.
     states = {record: record.state for record in records}
     by_pair: dict[str, list[PairRuntimeRecord]] = {}
     for record in records:
         by_pair.setdefault(record.pair, []).append(record)
-    # What a bare number opens decides the order: a pair with only its peer
-    # running stays with the rest. Python's sort is stable.
+    # The default choice of each row decides the order: a pair with only its
+    # peer running stays with the rest. Python's sort is stable.
     rows = sorted(by_pair.values(), key=lambda row: states[row[0]] != "running")
-    roles = [role for role in ROLES if any(record.role == role for record in records)]
-    pair_width = max(len("pair"), *(len(pair) for pair in by_pair))
-    cell_width = len("claude orphaned")
-
-    header = "  ".join([f"{'#':>3}", f"{'pair':<{pair_width}}", *(f"{role:<{cell_width}}" for role in roles)])
-    print(f"{header}  project" if show_project else header.rstrip())
-    for index, row in enumerate(rows, 1):
-        running = [record.role for record in row if states[record] == "running"]
-        # Green follows the worker; pink marks a pair with only its peer running.
-        color = GREEN if "worker" in running else PINK if running else None
-        pair = row[0].pair
-        line = paint(f"{index:>3}  {pair}", color) + " " * (pair_width - len(pair))
-        for role in roles:
-            record = next((item for item in row if item.role == role), None)
-            text = f"{record.provider:<6} {states[record]}" if record else ""
-            line += f"  {paint(text, color if role in running else None)}" + " " * (cell_width - len(text))
-        print(f"{line}  {row[0].repo.name}" if show_project else line.rstrip())
-    return rows
+    return PairTable(rows, states, show_project)
 
 
-def read_choice(prompt: str, count: int, *, allow_peer: bool = False) -> tuple[int, bool]:
-    """Return the chosen zero-based line and whether its peer was asked for."""
-
-    choice = input(prompt).strip().lower()
-    if choice == "q":
+def choose_pair_session(table: PairTable) -> PairRuntimeRecord:
+    columns = [[record.role for record in row] for row in table.rows]
+    sideways = "←→ worker/peer   " if any(len(row) > 1 for row in columns) else ""
+    choice = pick(table.lines, columns, f"↑↓/number pair   {sideways}Enter open   q quit")
+    if choice is None:
         raise SystemExit(0)
-    match = re.fullmatch(r"(\d+)\s*(p?)" if allow_peer else r"(\d+)()", choice)
-    if match is None:
-        raise SessionManagerError(f"invalid selection: {choice}")
-    index = int(match[1])
-    if index < 1 or index > count:
-        raise SessionManagerError(f"selection out of range: {index}")
-    return index - 1, bool(match[2])
-
-
-def choose_pair_session(rows: list[list[PairRuntimeRecord]]) -> PairRuntimeRecord:
-    hint = ", add p for peer" if any(len(row) > 1 for row in rows) else ""
-    index, wants_peer = read_choice(f"Open [1-{len(rows)}{hint}, q]: ", len(rows), allow_peer=True)
-    record = rows[index][-1 if wants_peer else 0]
-    if wants_peer and record.role != "peer":
-        raise SessionManagerError(f"the peer of {record.pair} is not in this list")
-    return record
+    row, role = choice
+    return next(record for record in table.rows[row] if record.role == role)
 
 
 def command_sessions(args: argparse.Namespace) -> None:
     repo, state_home = context(args)
-    choices = print_pair_table(pair_runtime_records(
+    table = pair_table(pair_runtime_records(
         state_home,
         repo=None if args.global_scope else repo,
         provider=args.provider,
         role=args.role,
     ), show_project=args.global_scope)
-    if args.no_select or not choices or not (sys.stdin.isatty() and sys.stdout.isatty()):
+    if args.no_select or not table.rows or not can_pick():
+        table.print()
         return
-    selected = choose_pair_session(choices)
+    selected = choose_pair_session(table)
     if selected.state == "running":
         native_id = (
             pair_native_session_id(state_home, selected.pair, selected.role)

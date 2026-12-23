@@ -116,14 +116,16 @@ class AgentsOwlTests(unittest.TestCase):
         parser = build_parser()
         self.assertIsNone(parser.parse_args(["status"]).pair)
 
-        with patch("agents_owl.cli.sys.stdin.isatty", return_value=True), patch(
-            "agents_owl.cli.sys.stdout.isatty", return_value=True
-        ), patch("builtins.input", return_value="1"), patch(
+        with patch("agents_owl.cli.can_pick", return_value=True), patch(
+            "agents_owl.cli.pick", return_value=(0, "pair")
+        ), patch(
             "agents_owl.cli.runtime_state", return_value="running"
         ):
             self.assertEqual(choose_pair(self.repo, self.state), "demo")
-            with patch("builtins.input", return_value="1p"), self.assertRaises(SessionManagerError):
+            with patch("agents_owl.cli.pick", return_value=None), self.assertRaises(SystemExit):
                 choose_pair(self.repo, self.state)
+        with patch("agents_owl.cli.can_pick", return_value=False), self.assertRaises(SessionManagerError):
+            choose_pair(self.repo, self.state)
 
     def test_worker_selector_attaches_a_running_fixed_pair(self) -> None:
         initialize_pair(self.repo, self.state, "demo")
@@ -138,9 +140,9 @@ class AgentsOwlTests(unittest.TestCase):
             no_select=False,
         )
         expected_socket = str(pair_runtime_socket(self.state, self.repo, "demo", "worker"))
-        with patch("agents_owl.cli.sys.stdin.isatty", return_value=True), patch(
-            "agents_owl.cli.sys.stdout.isatty", return_value=True
-        ), patch("builtins.input", return_value="1"), patch(
+        with patch("agents_owl.cli.can_pick", return_value=True), patch(
+            "agents_owl.cli.pick", return_value=(0, "worker")
+        ), patch(
             "agents_owl.cli.runtime_state", return_value="running"
         ), patch("agents_owl.cli.attach_runtime") as attach:
             command_sessions(args)
@@ -160,9 +162,9 @@ class AgentsOwlTests(unittest.TestCase):
             no_select=False,
         )
         expected_socket = str(pair_runtime_socket(self.state, self.repo, "demo", "peer"))
-        with patch("agents_owl.cli.sys.stdin.isatty", return_value=True), patch(
-            "agents_owl.cli.sys.stdout.isatty", return_value=True
-        ), patch("builtins.input", return_value="1"), patch(
+        with patch("agents_owl.cli.can_pick", return_value=True), patch(
+            "agents_owl.cli.pick", return_value=(0, "peer")
+        ), patch(
             "agents_owl.cli.runtime_state", return_value="running"
         ), patch("agents_owl.cli.attach_runtime") as attach:
             command_sessions(args)
@@ -176,9 +178,9 @@ class AgentsOwlTests(unittest.TestCase):
             provider="claude", role="peer", all=False, json=False, no_select=False,
         )
         expected_socket = str(pair_runtime_socket(self.state, self.repo, "reverse", "peer"))
-        with patch("agents_owl.cli.sys.stdin.isatty", return_value=True), patch(
-            "agents_owl.cli.sys.stdout.isatty", return_value=True
-        ), patch("builtins.input", return_value="1"), patch(
+        with patch("agents_owl.cli.can_pick", return_value=True), patch(
+            "agents_owl.cli.pick", return_value=(0, "peer")
+        ), patch(
             "agents_owl.cli.runtime_state", return_value="running"
         ), patch("agents_owl.cli.codex_rollout_is_idle") as idle, patch(
             "agents_owl.cli.attach_runtime"
@@ -205,9 +207,9 @@ class AgentsOwlTests(unittest.TestCase):
             no_select=False,
         )
         expected_socket = str(pair_runtime_socket(self.state, self.repo, "demo", "peer"))
-        with patch("agents_owl.cli.sys.stdin.isatty", return_value=True), patch(
-            "agents_owl.cli.sys.stdout.isatty", return_value=True
-        ), patch("builtins.input", return_value="1"), patch(
+        with patch("agents_owl.cli.can_pick", return_value=True), patch(
+            "agents_owl.cli.pick", return_value=(0, "peer")
+        ), patch(
             "agents_owl.cli.runtime_state", side_effect=["running", "running", "exited"]
         ), patch("agents_owl.cli.codex_rollout_is_idle", return_value=True), patch(
             "agents_owl.cli._runtime_agent_pid", return_value=1

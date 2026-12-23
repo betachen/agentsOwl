@@ -49,7 +49,7 @@ ff session range-v01-r2 peer
 
 以后无需记住 pair 名即可重新进入：`ff i` 选择 worker，`ff r` 选择 peer。
 选择运行中的条目会直接 attach，选择已退出的条目会恢复原来的对话。`ff status` 不带名称时
-也会列出当前项目的 pair 供编号选择。
+也会列出当前项目的 pair 供选择。
 
 Worker 写完 handoff 后，协调端可用 `ff status range-v01-r2` 查看文件路径。
 按需选择下列一条命令，每次发送会归档当前交接。

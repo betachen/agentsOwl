@@ -72,9 +72,9 @@ agents-owl session my-project worker  # 另一个终端用 peer 启动协作方
 ```bash
 alias ff='/path/to/agentsOwl/bin/agents-owl'
 
-ff                 # 当前项目的全部 pair，一行一个：1 进入 worker，1p 进入 peer
-ff i               # 只列 worker：编号选择后进入
-ff r               # 只列 peer：编号选择后进入并显示最近上下文
+ff                 # 当前项目的全部 pair，一行一个：方向键选择，回车进入
+ff i               # 只列 worker
+ff r               # 只列 peer，进入时显示最近上下文
 ff solo claude     # 当前目录的独立 Claude；不需要 pair
 ff solo codex      # 当前目录的独立 Codex
 ```
@@ -105,7 +105,7 @@ agents-owl init my-project
 agents-owl session my-project worker
 agents-owl i                          # 选择该 pair 的 worker
 agents-owl r                          # 选择该 pair 的 peer
-agents-owl status                     # 不写名称时，编号选择当前项目的 pair
+agents-owl status                     # 不写名称时，从当前项目的 pair 中选择
 ```
 
 新 pair 若需要 Codex worker / Claude peer，先执行

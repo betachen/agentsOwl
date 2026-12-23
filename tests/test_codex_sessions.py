@@ -140,9 +140,9 @@ class CodexSessionTests(unittest.TestCase):
             json.dumps({"peer": {"provider": "codex", "native_session_id": "left"}}), encoding="utf-8",
         )
         args = build_parser().parse_args(["--repo", str(self.repo), "--state-home", str(self.state), "r"])
-        with patch("agents_owl.cli.sys.stdin.isatty", return_value=True), patch(
-            "agents_owl.cli.sys.stdout.isatty", return_value=True
-        ), patch("builtins.input", return_value="1"), patch(
+        with patch("agents_owl.cli.can_pick", return_value=True), patch(
+            "agents_owl.cli.pick", return_value=(0, "peer")
+        ), patch(
             "agents_owl.cli.runtime_state", return_value="running"
         ), patch("agents_owl.cli._runtime_agent_pid", return_value=os.getpid()), patch(
             "agents_owl.cli.codex_rollout_is_idle", return_value=True
