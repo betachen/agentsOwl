@@ -31,7 +31,7 @@ ff solo codex --name quick-fix
 每条命令都是独立会话，重连时使用相同命令。正常退出 agent（`Ctrl+D`、
 `/exit`、`/quit`）会结束对应 runtime；下次使用同一命令会恢复同一个 provider
 原生对话（Claude `--resume <id>`、Codex `resume <id>`），上下文保持不变。
-如果上次没有产生任何对话，Claude 沿用同一 ID 重新开始。
+如果上次没有产生任何对话，Claude 沿用同一 ID 重新开始，Codex 启动新会话。
 
 需要为同一名称开启全新对话时：
 
@@ -41,7 +41,8 @@ ff solo claude --fresh
 
 `--fresh` 只在 runtime 未运行时生效；运行中的会话仍直接重连。
 
-solo 会话通过 `ff solo ...` 接回，不出现在 worker/peer 的 `ff i/r` 列表。
+solo 会话通过 `ff solo ...` 接回，不出现在 worker/peer 的 `ff i/r` 列表。它没有 Pair 名，
+不能作为 `ff send` 的收件方，但可以在其中把材料[发给某个 Pair](SEND_PEER.md#发给另一个-pair)。
 
 ## 工作目录与上下文
 
@@ -58,5 +59,5 @@ solo 会话通过 `ff solo ...` 接回，不出现在 worker/peer 的 `ff i/r` �
 `ff` 的 alias 应直接指向工具，不要带固定项目的 `cd`：
 
 ```bash
-alias ff='/home/ch/workspace/agentsOwl/bin/agents-owl'
+alias ff='/path/to/agentsOwl/bin/agents-owl'
 ```

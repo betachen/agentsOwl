@@ -45,7 +45,8 @@ sudo apt install dtach
 `config.toml` 不受影响。文件包含两项设置：
 
 - `SessionStart` hook：登记当前打开的是哪个会话。它只写 AgentsOwl 的绑定文件，不输出内容。
-  Codex 会在首次启动时请你审核，选择信任后生效；不信任时会话照常可用，但新会话无法
+  Codex 会在首次启动时请你审核（“Hooks need review”）。确认命令是
+  `…/bin/agents-owl codex-session`，选择信任后生效；不信任时会话照常可用，但新会话无法
   恢复和收信。AgentsOwl 不会替你信任或绕过审核。
 - `thread_unload_delay_secs = 0`：离开的会话立即卸载。默认的 60 秒内，发给旧会话的
   消息会在后台执行而界面上看不到。
@@ -76,6 +77,11 @@ ff r                    # 只列 peer
 选择正在运行的会话会直接 attach；选择已退出的会话（例如用 `Ctrl+D`、`/exit`
 退出后）会恢复该角色原来的 provider 原生会话，上下文保持不变：
 
+- Claude：首次启动用 `--session-id` 固定 ID，之后用 `claude --resume <id>`；
+  如果上次没有产生任何对话（无 transcript），沿用同一 ID 重新开始。
+- Codex：首次启动直接运行原生 `codex`，会话的第一条消息触发 hook 登记 ID，之后执行
+  `codex resume <id>`。如果没有发过消息就退出，下次仍启动新会话。
+
 `ff r` 进入已经结束最近一轮的 Codex peer 时，会停止空闲的 Codex 子进程并用同一
 rollout ID 重启；这不会创建新会话。恢复界面默认预览最近约四轮问答，确保最近一条
 回复可见，同时保留完整原生上下文。需要查看全部 transcript 时仍可按 `Ctrl+T`，按
@@ -83,20 +89,15 @@ rollout ID 重启；这不会创建新会话。恢复界面默认预览最近约
 反向组合中的 Codex worker 在 `ff i` 下使用相同的 Codex 恢复逻辑；Claude peer
 在 `ff r` 下按 Claude 原生会话恢复。
 
-- Claude：首次启动用 `--session-id` 固定 ID，之后用 `claude --resume <id>`；
-  如果上次没有产生任何对话（无 transcript），沿用同一 ID 重新开始。
-- Codex：首次启动直接运行原生 `codex`，会话的第一条消息触发 hook 登记 ID，之后执行
-  `codex resume <id>`。如果没有发过消息就退出，下次仍启动新会话。
-
 在 TUI 内执行 `/clear`、`/new` 或 `/resume` 会切换到另一个原生会话，绑定随之处理：
 
 - Claude 的 transcript 会记录 `/clear` 的来源会话，恢复时自动跟到最新一个；fork 视为
   独立会话，不跟随。
 - Codex 在切换后的第一条消息时触发 hook，绑定随之更新。在那之前绑定仍是旧会话：
-  `send-peer` / `send-back` 会拒绝发送，`ff i` / `ff r` 只 attach、不重启；若此时退出，
+  `send-peer`、`send-back` 和 `send` 会拒绝发送，`ff i` / `ff r` 只 attach、不重启；若此时退出，
   下次恢复的是旧会话。
 
-AgentsOwl 启动的 Codex（pair 和 solo）都带 `--no-daemon`，需要支持该参数的 Codex 版本：
+AgentsOwl 启动的 Codex（pair 和 solo）都带 `--no-daemon`：
 
 - 默认情况下 Codex 会把会话托管给共享 daemon，TUI 退出后任务仍会继续执行，AgentsOwl
   看不到也停不掉。加上 `--no-daemon` 后，会话随 TUI 一起结束。
@@ -114,7 +115,8 @@ agents-owl session PAIR worker --fresh
 ```
 
 运行哪个客户端、恢复哪个会话只由 pair 的登记决定，不接受自定义启动命令。模型等选项请在客户端自己的配置
-（`~/.claude/settings.json`、`~/.codex/config.toml`）中设置。
+（`~/.claude/settings.json`、`~/.codex/config.toml`）中设置。在 AgentsOwl 启动的 Codex 里选过
+的模型存在 `~/.codex/agents-owl.config.toml`，对这些会话优先于 `config.toml`。
 
 查看 pair 状态时名称可以省略：
 
@@ -176,9 +178,8 @@ socket。
 
 ## 为什么不用 provider 后台命令
 
-Claude Code 有自己的后台 agent 功能，但 Codex 没有完全对称的本地 TUI
-迁移机制。AgentsOwl 选择在两者之外提供同一层 PTY 生存语义：不依赖 provider
-特性，不改变原生 session 身份，也不会把 Claude/Codex 的 transcript 复制到
+两家各有后台机制（Claude Code 的后台 agent、Codex 的共享 daemon），语义并不对称。
+AgentsOwl 选择在两者之外提供同一层 PTY 生存语义：断线保护不依赖 provider 的后台特性，不改变原生 session 身份，也不会把 Claude/Codex 的 transcript 复制到
 工具自己的数据库。
 
 ## Provider 事实来源

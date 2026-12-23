@@ -6,11 +6,12 @@ AgentsOwl 是面向研究、独立认知与知识迭代的跨厂商 AI 协作工
 
 **当前 CLI** 支持 Codex 与 Claude Code 组成固定的 Worker / Advisory Peer
 配对，初始化时可选任一方担任 Worker。向 Peer 发送交接时，默认请求独立研究，
-也可指定代码审查。单 Agent 任务可直接用 Solo。工具用透明的 `dtach` PTY
+也可指定代码审查；还可以把一份材料发给另一个 Pair 评估。发送都走客户端自己的消息通道。
+单 Agent 任务可直接用 Solo。工具用透明的 `dtach` PTY
 保护原生会话，沿用 provider 的 session ID，不复制 transcript。
 
-**长期方向** 包括多种研究分工、按需隔离上下文、跨 Pair 协作拓扑和异步
-Mailbox。这些能力仍待探索。[AgentsOwl 宪法](docs/CONSTITUTION.md) 阐明了
+**长期方向** 包括多种研究分工、按需隔离上下文、跨 Pair 协作拓扑和更完整的异步
+Mailbox。这些能力仍待探索，目前没有上下游登记、信件列表或自动往返。[AgentsOwl 宪法](docs/CONSTITUTION.md) 阐明了
 产品方向和本项目的研发哲学。我们鼓励通过重复实现发现契约遗漏，让反例和
 验证方法在实现更替后留存。
 
@@ -35,12 +36,14 @@ Mailbox。这些能力仍待探索。[AgentsOwl 宪法](docs/CONSTITUTION.md) �
 
 - Python 3.10+
 - dtach 0.9+
-- Codex CLI 和/或 Claude Code
+- Codex CLI 和/或 Claude Code。Codex 须支持 `--no-daemon`、`--profile` 和 `codex queue`；
+  收发消息在 Codex 0.179.0 与 Claude Code 2.1.356 上实测过
 
 工具只使用 Python 标准库。
 
 Claude/Codex 可安装共享的 AgentsOwl skill，复用 pair 分工、交接和发送流程：
 运行 `python3 scripts/install_skills.py`。用法见 [skill 安装与使用](docs/SKILLS.md)。
+安装后不必自己执行发送命令，在会话里说“发给 peer 独立判断”或“把这个结论告诉 builder”即可。
 
 ## 快速开始
 
@@ -54,6 +57,10 @@ cd /path/to/project
 agents-owl init my-project            # 只需一次
 agents-owl session my-project worker  # 另一个终端用 peer 启动协作方
 ```
+
+首次通过 AgentsOwl 打开 Codex 时会出现 “Hooks need review”。确认命令是
+`…/bin/agents-owl codex-session` 后选择信任，否则新的 Codex 会话无法恢复和收信，
+原因见 [Codex 的 profile](docs/SESSIONS.md#codex-的-profile)。
 
 恢复 pair 依赖 Claude 的原生历史，而 Claude 默认会清理旧会话。需要长期保留时，在
 `~/.claude/settings.json` 中调大 `cleanupPeriodDays`（例如 3650）。
@@ -89,7 +96,7 @@ AgentsOwl 默认立即进入 Claude/Codex 原生 TUI。外层 `dtach` 没有窗�
 
 ## 可选 worker/peer 交接
 
-日常操作与故障排查见 [`send-peer` 快速使用说明](docs/SEND_PEER.md)。
+日常操作与故障排查见 [发送交接与消息](docs/SEND_PEER.md)。
 
 ```bash
 agents-owl init my-project
@@ -117,6 +124,17 @@ agents-owl send-peer my-project --code-review  # 改为审查本轮代码变更
 ```bash
 agents-owl send-back my-project
 ```
+
+全新的 Codex 会话要先有第一条消息才能收信。此时命令报 `nothing was sent`，并给出一句可以
+直接粘贴到该会话的话。
+
+发给另一个 Pair 的 Worker，对方可以属于别的项目：
+
+```bash
+agents-owl send builder --file handoff.md
+```
+
+对方只评估并向它的用户报告，不自动回信。每次跨 Pair 发送都由你发起或明确同意。
 
 无需 Peer 参与时可以直接归档 Worker 交接。
 
@@ -180,4 +198,11 @@ AGENTS_OWL_DTACH_CMD
 
 ```bash
 PYTHONPATH=src python3 -m unittest discover -s tests -v
+```
+
+常规测试使用模拟的客户端。升级 Claude 或 Codex、修改投递代码或 skill 后，再用真实客户端
+核对一次；它会启动临时会话并消耗少量额度，Codex 部分需先信任上述 hook：
+
+```bash
+PYTHONPATH=src python3 tests/live_contract.py -v
 ```

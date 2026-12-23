@@ -15,3 +15,6 @@ philosophy on target projects through prompts, skills, or templates.
   - `PYTHONPATH=src python3 -m unittest discover -s tests -v`
   - `python3 -m compileall -q src tests`
   - `bash -n bin/agents-owl`
+- The suite above fakes both clients. After changing delivery, session binding or
+  the skill, `PYTHONPATH=src python3 tests/live_contract.py -v` checks the real
+  ones. It starts sessions and uses the user's quota, so ask before running it.

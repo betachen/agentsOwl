@@ -1,6 +1,14 @@
-# `send-peer` 快速使用说明
+# 发送交接与消息
 
-下文用 `ff` 作为 `agents-owl` 的别名。发送默认请求独立研究。需要审查代码变更时，
+| 目的 | 命令 |
+| --- | --- |
+| 请本 Pair 的 Peer 研究或审查 | `ff send-peer PAIR [--code-review]` |
+| 把 Peer 的回复交回 Worker | `ff send-back PAIR` |
+| 把材料交给另一个 Pair 的 Worker | [`ff send PAIR --file FILE`](#发给另一个-pair) |
+
+安装 [skill](SKILLS.md) 后，在会话里用日常说法提出即可，由 Agent 执行这些命令。
+
+下文用 `ff` 作为 `agents-owl` 的别名。`send-peer` 默认请求独立研究。需要审查代码变更时，
 在本次 `send-peer` 后加 `--code-review`。两种模式共用同一个 Pair 和交接文件。
 
 ## 最短流程
@@ -33,6 +41,10 @@ Peer 终端：
 ```bash
 ff session range-v01-r2 peer
 ```
+
+首次打开 Codex 时需信任 AgentsOwl 的 [hook](SESSIONS.md#codex-的-profile)。全新的 Codex
+会话还没有第一条消息，此时发送会报 `nothing was sent`；把报错末尾的那句话粘贴进去即可，
+见[常见错误](#nothing-was-sent-)。
 
 以后无需记住 pair 名即可重新进入：`ff i` 选择 worker，`ff r` 选择 peer。
 选择运行中的条目会直接 attach，选择已退出的条目会恢复原来的对话。`ff status` 不带名称时也会列出当前项目的 pair 供
@@ -130,7 +142,7 @@ ff send builder --file handoff.md
   不据此修改项目或自动回信。
 - 每次发送都由你发起，或由你明确同意。收到消息不等于获准回信；要回信，在对方会话里说
   一声，它用同一条命令发回来。
-- 发送者取自所在会话的环境变量，在普通终端执行时注明为 Pair 之外的终端。它便于追溯，
+- 发送者取自所在会话的环境变量，在普通终端或 solo 会话里执行时注明为 Pair 之外的终端。它便于追溯，
   不是身份验证。
 
 副本保存在收件 Pair 的 `artifacts/<timestamp>-message.md`，其 `events.jsonl` 另记
@@ -184,7 +196,8 @@ ff artifacts range-v01-r2
 
 1. Pair 名只能包含字母、数字、`_` 和 `-`。
 2. 用 `ff session PAIR worker|peer` 启动两个角色；`send-peer PAIR` 按 pair 名寻址。
-3. 每次发送或回传都须有用户请求或已获授权的工作流。写好文件本身不授权发送。
+3. Pair 内的发送或回传须有用户请求或已获授权的工作流；跨 Pair 的每次发送都须由用户发起或
+   明确同意。写好文件本身不授权发送。
 4. `send-peer` 会把 handoff 从 inbox **移动**到 artifacts。发送后 inbox 中
    消失是正常的；下一轮必须由 worker 写一份新的 handoff。
 5. 同一 peer session 会积累自身上下文。同一任务的小修订可以复用；新任务、
@@ -197,12 +210,16 @@ ff artifacts range-v01-r2
 
 ### `nothing was sent: ...`
 
-材料仍在原处。报错末尾会给出一句话，你也可以把它直接粘贴到收件会话，代替发送。
+材料仍在原处。报错末尾会给出一句话，你也可以把它直接粘贴到收件会话，代替发送。粘贴不会
+归档材料：处理完后用 `ff archive-worker PAIR`（回传则用 `ff archive-peer PAIR`）归档，以免
+下次误发旧交接。
 
 - `has no Codex conversation yet`：Codex 新会话要有过第一条消息才能收信。粘贴那句话即可，
   它会成为第一条消息。若已经聊过仍报此错，用 `/hooks` 检查 AgentsOwl 的 hook 是否已信任。
-- `left its conversation`：在 Codex 里执行 `/clear`、`/new` 后，新会话还没有消息。处理方法
-  同上。消息不会发给已离开的旧会话，否则它会在你看不到的地方执行。
+- `does not have its conversation open`：Codex 停在启动画面（例如升级提示），回答后重试；或者
+  执行 `/clear`、`/new`、`/resume` 后还没有说过话，处理方法同上。消息不会发给已离开的旧会话，
+  否则它会在你看不到的地方执行。
+- `has no message inbox yet`：Claude 停在启动画面（例如是否信任目录），回答后重试。
 - `is not running`：Claude 会话未启动，用 `ff session PAIR ROLE` 启动后重试。
 - `is open in a process outside AgentsOwl`：该 Codex 会话在别处打开，先在那里关闭。
 
