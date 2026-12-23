@@ -62,10 +62,6 @@ class PairRuntimeRecord:
     provider: str
 
     @property
-    def native_name(self) -> str:
-        return session_name(self.pair, self.role)
-
-    @property
     def state(self) -> str:
         return runtime_state(self.runtime_socket)
 
@@ -269,26 +265,13 @@ def pair_worker_provider(state_home: Path, pair: str) -> str:
 
 
 def choose_pair(repo: Path, state_home: Path) -> str:
-    pairs = initialized_pairs(state_home, repo)
-    if not pairs:
+    rows = print_pair_table(pair_runtime_records(state_home, repo=repo, provider=None, role=None))
+    if not rows:
         raise SessionManagerError(f"no initialized pairs for {repo}; run: agents-owl init PAIR")
-    print(f"{'#':>3}  {'pair':<28} {'worker':<10} peer")
-    for index, (pair, pair_repo) in enumerate(pairs, 1):
-        worker = runtime_state(str(pair_runtime_socket(state_home, pair_repo, pair, "worker")))
-        peer = runtime_state(str(pair_runtime_socket(state_home, pair_repo, pair, "peer")))
-        print(f"{index:>3}  {pair:<28} {worker:<10} {peer}")
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise SessionManagerError("a pair selector is required outside an interactive terminal")
-    choice = input(f"Select pair [1-{len(pairs)}, q]: ").strip()
-    if choice.lower() == "q":
-        raise SystemExit(0)
-    try:
-        index = int(choice)
-    except ValueError as exc:
-        raise SessionManagerError(f"invalid selection: {choice}") from exc
-    if index < 1 or index > len(pairs):
-        raise SessionManagerError(f"selection out of range: {index}")
-    return pairs[index - 1][0]
+    index, _ = read_choice(f"Select pair [1-{len(rows)}, q]: ", len(rows))
+    return rows[index][0].pair
 
 
 def append_event(root: Path, pair: str, event: str, **data: object) -> None:
@@ -1259,49 +1242,85 @@ def command_show_latest(args: argparse.Namespace) -> None:
     print(path.read_text(encoding="utf-8"), end="")
 
 
-def print_session_row(row: str, state: str) -> None:
-    """Highlight live runtimes only on color-capable terminal output."""
+GREEN = "1;32"
+PINK = "1;38;5;213"
+
+
+def paint(text: str, color: str | None) -> str:
+    """Color text only on color-capable terminal output."""
 
     if (
-        state == "running"
+        color
         and sys.stdout.isatty()
         and os.environ.get("TERM") != "dumb"
         and not os.environ.get("NO_COLOR")
     ):
-        print(f"\033[1;32m{row}\033[0m")
-    else:
-        print(row)
+        return f"\033[{color}m{text}\033[0m"
+    return text
 
 
-def print_pair_table(records: list[PairRuntimeRecord]) -> list[PairRuntimeRecord]:
+def print_pair_table(
+    records: list[PairRuntimeRecord], *, show_project: bool = False,
+) -> list[list[PairRuntimeRecord]]:
+    """Print one line per pair and return its listed sessions in the same order.
+
+    The worker comes first in each returned row, unless only the peer is listed.
+    """
+
     if not records:
-        print("no sessions")
+        print("no pairs")
         return []
     # Snapshot states once: the displayed numbering must remain valid even if
-    # a runtime exits while the user is choosing. Python's sort is stable.
-    rows = [(record, record.state) for record in records]
-    rows.sort(key=lambda row: row[1] != "running")
-    print(f"{'#':>3}  {'state':<10} {'provider':<8} {'role':<6} {'pair':<28} name")
-    for index, (record, state) in enumerate(rows, 1):
-        pair = record.pair if len(record.pair) <= 28 else f"{record.pair[:27]}…"
-        print_session_row(
-            f"{index:>3}  {state:<10} {record.provider:<8} {record.role:<6} {pair:<28} {record.native_name}",
-            state,
-        )
-    return [record for record, _ in rows]
+    # a runtime exits while the user is choosing.
+    states = {record: record.state for record in records}
+    by_pair: dict[str, list[PairRuntimeRecord]] = {}
+    for record in records:
+        by_pair.setdefault(record.pair, []).append(record)
+    # What a bare number opens decides the order: a pair with only its peer
+    # running stays with the rest. Python's sort is stable.
+    rows = sorted(by_pair.values(), key=lambda row: states[row[0]] != "running")
+    roles = [role for role in ROLES if any(record.role == role for record in records)]
+    pair_width = max(len("pair"), *(len(pair) for pair in by_pair))
+    cell_width = len("claude orphaned")
+
+    header = "  ".join([f"{'#':>3}", f"{'pair':<{pair_width}}", *(f"{role:<{cell_width}}" for role in roles)])
+    print(f"{header}  project" if show_project else header.rstrip())
+    for index, row in enumerate(rows, 1):
+        running = [record.role for record in row if states[record] == "running"]
+        # Green follows the worker; pink marks a pair with only its peer running.
+        color = GREEN if "worker" in running else PINK if running else None
+        pair = row[0].pair
+        line = paint(f"{index:>3}  {pair}", color) + " " * (pair_width - len(pair))
+        for role in roles:
+            record = next((item for item in row if item.role == role), None)
+            text = f"{record.provider:<6} {states[record]}" if record else ""
+            line += f"  {paint(text, color if role in running else None)}" + " " * (cell_width - len(text))
+        print(f"{line}  {row[0].repo.name}" if show_project else line.rstrip())
+    return rows
 
 
-def choose_pair_session(choices: list[PairRuntimeRecord]) -> PairRuntimeRecord:
-    choice = input(f"Open [1-{len(choices)}, q]: ").strip()
-    if choice.lower() == "q":
+def read_choice(prompt: str, count: int, *, allow_peer: bool = False) -> tuple[int, bool]:
+    """Return the chosen zero-based line and whether its peer was asked for."""
+
+    choice = input(prompt).strip().lower()
+    if choice == "q":
         raise SystemExit(0)
-    try:
-        index = int(choice)
-    except ValueError as exc:
-        raise SessionManagerError(f"invalid selection: {choice}") from exc
-    if index < 1 or index > len(choices):
+    match = re.fullmatch(r"(\d+)\s*(p?)" if allow_peer else r"(\d+)()", choice)
+    if match is None:
+        raise SessionManagerError(f"invalid selection: {choice}")
+    index = int(match[1])
+    if index < 1 or index > count:
         raise SessionManagerError(f"selection out of range: {index}")
-    return choices[index - 1]
+    return index - 1, bool(match[2])
+
+
+def choose_pair_session(rows: list[list[PairRuntimeRecord]]) -> PairRuntimeRecord:
+    hint = ", add p for peer" if any(len(row) > 1 for row in rows) else ""
+    index, wants_peer = read_choice(f"Open [1-{len(rows)}{hint}, q]: ", len(rows), allow_peer=True)
+    record = rows[index][-1 if wants_peer else 0]
+    if wants_peer and record.role != "peer":
+        raise SessionManagerError(f"the peer of {record.pair} is not in this list")
+    return record
 
 
 def command_sessions(args: argparse.Namespace) -> None:
@@ -1311,7 +1330,7 @@ def command_sessions(args: argparse.Namespace) -> None:
         repo=None if args.global_scope else repo,
         provider=args.provider,
         role=args.role,
-    ))
+    ), show_project=args.global_scope)
     if args.no_select or not choices or not (sys.stdin.isatty() and sys.stdout.isatty()):
         return
     selected = choose_pair_session(choices)
@@ -1368,11 +1387,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     solo.set_defaults(func=command_solo)
 
-    workers = sub.add_parser("i", help="list and select worker sessions")
+    workers = sub.add_parser("i", help="list pairs and select a worker")
     add_session_list_arguments(workers)
     workers.set_defaults(func=command_sessions, role="worker")
 
-    peers = sub.add_parser("r", help="list and select peer sessions")
+    peers = sub.add_parser("r", help="list pairs and select a peer")
     add_session_list_arguments(peers)
     peers.set_defaults(func=command_sessions, role="peer")
 
@@ -1385,7 +1404,7 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("pair", nargs="?", help="pair name; omit to choose interactively")
     status.set_defaults(func=command_status)
 
-    sessions = sub.add_parser("sessions", help="list and select sessions of all pairs; the default without arguments")
+    sessions = sub.add_parser("sessions", help="list pairs and select a session; the default without arguments")
     add_session_list_arguments(sessions, include_role=True)
     sessions.set_defaults(func=command_sessions)
 

@@ -27,6 +27,7 @@ from agents_owl.cli import (
     read_json_object,
     validate_pair,
 )
+from agents_owl.session_manager import SessionManagerError
 
 
 class AgentsOwlTests(unittest.TestCase):
@@ -121,6 +122,8 @@ class AgentsOwlTests(unittest.TestCase):
             "agents_owl.cli.runtime_state", return_value="running"
         ):
             self.assertEqual(choose_pair(self.repo, self.state), "demo")
+            with patch("builtins.input", return_value="1p"), self.assertRaises(SessionManagerError):
+                choose_pair(self.repo, self.state)
 
     def test_worker_selector_attaches_a_running_fixed_pair(self) -> None:
         initialize_pair(self.repo, self.state, "demo")

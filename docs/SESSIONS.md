@@ -64,7 +64,7 @@ Codex 也会把你在这些会话里选择的模型写入该文件，所以 Agen
 ```bash
 ff init PAIR            # 新建 pair，只需一次
 ff session PAIR worker  # 启动、恢复或接入该 pair 的一个角色
-ff                      # 列出全部会话，选择后进入
+ff                      # 每个 pair 一行，1 进入 worker，1p 进入 peer
 ff i                    # 只列 worker
 ff r                    # 只列 peer
 ```
@@ -149,13 +149,27 @@ agents-owl sessions --role worker
 agents-owl sessions --global   # 包含其他项目的 pair
 ```
 
-交互终端中会显示编号列表供选择；pipe 或脚本环境只输出列表。
-`ff i` / `ff r` 等会话列表会将所有 `running` 条目整行加粗显示为绿色，
-所有 `running` 条目稳定置顶，其余会话沉在下面；两组内部保留原有顺序，
-编号从 1 连续排列。选择使用本次显示的同一份排序，编号不是固定会话 ID。
-重定向或管道输出不含颜色控制字符；设置
-`NO_COLOR=1` 或 `TERM=dumb` 可关闭高亮。`running` 表示 runtime 可连接，
-不代表 agent 此刻一定正在执行任务。
+列表以 pair 为单位，一行一个，两个角色各占一列；`--global` 另加项目目录名：
+
+```text
+  #  pair        worker           peer
+  1  builder     claude running   codex  exited
+  2  maintain02  claude exited    codex  exited
+Open [1-2, add p for peer, q]:
+```
+
+交互终端中输入 `1` 进入第 1 行的 worker，`1p` 进入它的 peer；pipe 或脚本环境只输出列表。
+`ff i` / `ff r` 只显示 worker 或 peer 一列，编号直接进入该角色。`--provider` 筛掉的一侧留空，
+此时编号进入该行显示的那一侧。
+
+worker 正在运行的 pair 排在前面；只有 peer 在运行的 pair 与未运行的一样，保留原有顺序。
+`ff r` 只列 peer，所以按 peer 是否运行排序。编号从 1 连续排列，选择使用本次显示的同一份
+排序，编号不是固定会话 ID。
+
+worker 正在运行时，编号、pair 名和运行中的会话加粗显示为绿色；只有 peer 在运行时，编号、
+pair 名和 peer 显示为粉色；未运行的不着色。`ff r` 只列 peer，运行中的都是粉色。
+重定向或管道输出不含颜色控制字符；设置 `NO_COLOR=1` 或 `TERM=dumb` 可关闭颜色。
+`running` 表示 runtime 可连接，不代表 agent 此刻一定正在执行任务。
 
 状态含义：
 

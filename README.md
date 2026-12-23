@@ -72,7 +72,7 @@ agents-owl session my-project worker  # 另一个终端用 peer 启动协作方
 ```bash
 alias ff='/path/to/agentsOwl/bin/agents-owl'
 
-ff                 # 当前项目全部 pair 的会话：编号选择后进入
+ff                 # 当前项目的全部 pair，一行一个：1 进入 worker，1p 进入 peer
 ff i               # 只列 worker：编号选择后进入
 ff r               # 只列 peer：编号选择后进入并显示最近上下文
 ff solo claude     # 当前目录的独立 Claude；不需要 pair
@@ -91,7 +91,7 @@ AgentsOwl 默认立即进入 Claude/Codex 原生 TUI。外层 `dtach` 没有窗�
 主动 detach。
 
 按 `Ctrl+\` 只退出当前连接并返回 shell，agent 和正在运行的任务继续；重新
-运行 `ff`，选择状态为 `running` 的会话即可接回。
+运行 `ff`，选择带颜色的 `running` 会话即可接回。
 如果在 provider 内正常退出（Claude `/exit`、Codex `/quit`），agent 进程与
 保护 runtime 一起结束，原生 session 历史仍由 provider 管理；再次选择该会话会
 恢复原来的对话。
