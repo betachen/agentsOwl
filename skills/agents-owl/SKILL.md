@@ -122,13 +122,14 @@ Never recycle an old artifact. Sending moves the file into `artifacts/`.
 
 ### To another pair
 
-Find the receiver with `agents-owl sessions --global --no-select`; the
-repository of a pair is in `STATE_HOME/pairs/NAME/pair.json`. If the user's
-words fit more than one pair, ask which. The message always goes to its worker.
+Find the receiver with `agents-owl sessions --global --no-select`. That list is
+complete; do not search the file system for other pairs. The repository of a
+pair is in `STATE_HOME/pairs/NAME/pair.json`. If the user's words fit more than
+one listed pair, ask which. The message always goes to its worker.
 
 Send an existing document as it is if it stands on its own. Otherwise write
-`PAIR_ROOT/inbox/message-to-OTHER_PAIR.md`, never the worker handoff and not
-the project tree. The receiver sees neither this conversation nor your
+`PAIR_ROOT/inbox/message-to-OTHER_PAIR.md` (outside a pair, a temporary file),
+never the worker handoff and not the project tree. The receiver sees neither this conversation nor your
 uncommitted intent: state the purpose, the facts with absolute paths and
 revisions, what is uncertain, what you ask for, and which earlier message this
 answers or replaces.
@@ -139,7 +140,8 @@ answers or replaces.
 - `nothing was sent`: the material is where it was. Tell the user the reason
   and what they need to do, such as opening that session, and quote the
   sentence they can type there instead; for a new Codex conversation it also
-  serves as the first message. Retry only after the cause is gone.
+  serves as the first message. A pasted sentence does not archive the inbox
+  file, so do not send that file again later. Retry only after the cause is gone.
 - `could not confirm`: it may have arrived. Do not resend; ask the user to look
   at the receiving session.
 

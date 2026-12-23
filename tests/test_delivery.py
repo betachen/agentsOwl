@@ -218,6 +218,11 @@ class DeliveryTests(unittest.TestCase):
             self.assertIn(str(inbox), (error or "").splitlines()[-1])
             self.assert_untouched(root, inbox)
 
+    def test_the_first_message_keeps_the_focus_on_one_line(self) -> None:
+        root, _ = self.prepare(ROUTES[0], "codex", bound=False)
+        _, error = self.send(root, "send-peer", "--focus", "检查测试遗漏\n以及 $repo")
+        self.assertTrue((error or "").endswith("Focus: 检查测试遗漏 以及 $repo"), error)
+
     def test_proven_failure_returns_the_material_to_the_inbox(self) -> None:
         self.fake_claude(listening=False)
         self.fake_codex(stderr(NO_ROLLOUT, 1))

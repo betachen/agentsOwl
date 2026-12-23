@@ -16,6 +16,7 @@ import fcntl
 import json
 import os
 import pty
+import re
 import signal
 import struct
 import sys
@@ -103,7 +104,8 @@ class LiveContract(unittest.TestCase):
         start = len(self.screen)
         os.write(self.terminal, text.encode())
         word = text.split()[0][1:].encode()
-        self.wait(f"showing {text!r}", lambda: word in self.screen[start:], 10)
+        # Codex moves the cursor between wide characters.
+        self.wait(f"showing {text!r}", lambda: word in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", self.screen[start:]), 10)
         time.sleep(0.5)
         os.write(self.terminal, b"\r")
 
@@ -142,14 +144,30 @@ class LiveContract(unittest.TestCase):
         self.assertNotIn("SendMessage", used)
         self.assertTrue((self.state / "pairs/live/inbox/message-to-topaz-builder.md").is_file())
 
-    def test_codex_reports_its_conversation_and_lets_go_after_clear(self) -> None:
+    def start_codex_peer(self) -> int:
         profile = providers.codex_home() / f"{providers.CODEX_PROFILE}.config.toml"
         if not profile.is_file() or "[hooks.state." not in profile.read_text(encoding="utf-8"):
             self.skipTest("start Codex through AgentsOwl once and trust its hook first")
         pid = self.start("peer", "codex")
-        self.wait("Codex prompt", lambda: b"Ask Codex" in self.screen)
+        update = b"Skip until next version"
+        self.wait("Codex start", lambda: b"Ask Codex" in self.screen or update in self.screen)
+        if update in self.screen:
+            os.write(self.terminal, b"\x1b")
+            self.wait("Codex prompt", lambda: b"Ask Codex" in self.screen)
         time.sleep(2)
         self.assertIsNone(self.receiver("peer"))
+        return pid
+
+    def test_plain_request_to_codex_goes_through_the_skill(self) -> None:
+        initialize_pair(ROOT, self.state, "jade-builder")  # its worker is closed, so nothing is sent
+        self.start_codex_peer()
+        self.type("把这个结论告诉 jade-builder：read_json_object 只接受两个参数。")
+        native_id = self.wait("SessionStart hook", lambda: pair_native_session_id(self.state, "live", "peer"))
+        self.wait("the end of the turn", lambda: codex_turns(native_id) == 1, 90)
+        self.assertTrue((self.state / "pairs/live/inbox/message-to-jade-builder.md").is_file())
+
+    def test_codex_reports_its_conversation_and_lets_go_after_clear(self) -> None:
+        pid = self.start_codex_peer()
         self.type(MESSAGE)
         native_id = self.wait("SessionStart hook", lambda: pair_native_session_id(self.state, "live", "peer"))
         receiver = self.wait("Codex receiver", lambda: self.receiver("peer"))

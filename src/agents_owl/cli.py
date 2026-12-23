@@ -544,7 +544,10 @@ def resolve_receiver(state_home: Path, repo: Path, pair: str, role: str) -> Rece
             raise NotSent(f"{pair} {role} is not running; start it with: agents-owl session {pair} {role}")
         inbox = claude_inbox(pid)
         if inbox is None:
-            raise NotSent(f"this Claude session of {pair} {role} has no message inbox; restart it with a current version")
+            raise NotSent(
+                f"{pair} {role} has no message inbox yet; it may be waiting for an answer on its start screen. "
+                "If it is past that, restart it with a current version of Claude"
+            )
         return Receiver(pair, role, provider, runtime_socket, inbox[1], inbox[0])
     native_id = pair_native_session_id(state_home, pair, role)
     if native_id is None:
@@ -554,7 +557,8 @@ def resolve_receiver(state_home: Path, repo: Path, pair: str, role: str) -> Rece
         )
     if pid is not None and not codex_process_holds(pid, native_id):
         raise NotSent(
-            f"{pair} {role} left its conversation, for example through /clear, and nothing was typed into the new one yet"
+            f"{pair} {role} does not have its conversation open. Either it is waiting for an answer on its start screen, "
+            "or the user switched, for example through /clear or /resume, and has not typed anything since"
         )
     if pid is None and codex_thread_is_held(native_id):
         raise NotSent(f"the Codex conversation of {pair} {role} is open in a process outside AgentsOwl; close it there")
@@ -1169,7 +1173,8 @@ def command_send_peer(args: argparse.Namespace) -> None:
     send_file(
         root, state_home, repo, "send-peer", "peer", handoff, "worker-handoff", render,
         f"As the peer of pair {args.pair}, handle {handoff} "
-        f"({mode}, guidance: {template_path(f'{mode}.md')}) and write the reply to {output}",
+        f"({mode}, guidance: {template_path(f'{mode}.md')}) and write the reply to {output}"
+        + (f". Focus: {' '.join(focus.split())}" if focus else ""),
         mode=mode, **({"focus": focus} if focus else {}),
     )
 
