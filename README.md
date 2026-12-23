@@ -37,7 +37,7 @@ Mailbox。这些能力仍待探索，目前没有上下游登记、信件列表�
 - Python 3.10+
 - dtach 0.9+
 - Codex CLI 和/或 Claude Code。Codex 须支持 `--no-daemon`、`--profile` 和 `codex queue`；
-  收发消息在 Codex 0.179.0 与 Claude Code 2.1.356 上实测过
+  收发消息在 Codex 0.180.0 与 Claude Code 2.1.356 上实测过
 
 工具只使用 Python 标准库。
 
