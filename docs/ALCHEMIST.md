@@ -8,7 +8,7 @@
 
 Alchemist 自主维护量化交易系统，接入由 Sieve 研究、认可并定版的策略。
 工程评审查 `docs/review/README.md`，待办查 `docs/records/issues.md`，治理变更查 `docs/records/governance.md`。
-peer 只提供有证据的建议。AgentsOwl 的本机记录不授予操作权限，也不替代项目记账。
+受邀评估的一方只提供有证据的建议，由谁修改项目由用户决定。AgentsOwl 的本机记录不授予操作权限，也不替代项目记账。
 
 ## 固定 pair 的入口更新
 

@@ -1136,27 +1136,38 @@ def command_solo(args: argparse.Namespace) -> None:
     )
 
 
-def command_send_peer(args: argparse.Namespace) -> None:
+def command_send_within_pair(args: argparse.Namespace) -> None:
+    """Send what one role of a pair wrote to the other role.
+
+    The command gives the direction and --code-review the topic. Whether the
+    material opens a topic or answers one is for the material to say.
+    """
+
     repo, state_home = context(args)
     focus = args.focus.strip() if args.focus is not None else None
     if focus == "":
         raise SystemExit("error: --focus must contain a question or requirement")
     root, metadata = require_pair(repo, state_home, args.pair)
+    receiver = args.receiver
+    sender = "worker" if receiver == "peer" else "peer"
     mode = "code-review" if args.code_review else "research"
-    request = template("peer-prompt.md")
-    guidance = template_path(f"{mode}.md").read_text(encoding="utf-8").strip()
-    response = template_path("peer-response.md")
-    output = root / "inbox" / "peer-response.md"
+    guide = template_path(f"{mode}.md")
+    source = root / "inbox" / f"{ARTIFACT_KINDS[sender]}.md"
+    output = root / "inbox" / f"{ARTIFACT_KINDS[receiver]}.md"
 
     def render(artifact: Path) -> str:
-        return request.safe_substitute(
+        return template("pair-prompt.md").safe_substitute(
             pair=args.pair,
             repo=str(repo),
-            mode_guidance=guidance,
+            sender=sender,
+            receiver=receiver,
+            mode=mode,
+            mode_guidance=guide.read_text(encoding="utf-8").strip(),
             request_ref=f"{mode} / {artifact.name}",
             artifact_path=str(artifact),
-            peer_output_path=str(output),
-            peer_template_path=str(response),
+            output_path=str(output),
+            request_template_path=str(template_path("worker-handoff.md")),
+            answer_template_path=str(template_path("peer-response.md")),
             policy_files=policy_text(repo, metadata),
             coordinator_focus=(
                 f"## Coordinator focus\n\n{focus}\n\n## End of coordinator focus\n"
@@ -1169,36 +1180,13 @@ def command_send_peer(args: argparse.Namespace) -> None:
             ),
         )
 
-    handoff = root / "inbox" / "worker-handoff.md"
     send_file(
-        root, state_home, repo, "send-peer", "peer", handoff, "worker-handoff", render,
-        f"As the peer of pair {args.pair}, handle {handoff} "
-        f"({mode}, guidance: {template_path(f'{mode}.md')}) and write the reply to {output}"
+        root, state_home, repo, args.command_name, receiver, source, ARTIFACT_KINDS[sender], render,
+        f"As the {receiver} of pair {args.pair}, read {source} from the {sender} ({mode}). "
+        f"If it asks for your assessment, keep the project read-only, follow {guide} and write the answer to {output}. "
+        "If it answers you, verify it and tell me what you suggest"
         + (f". Focus: {' '.join(focus.split())}" if focus else ""),
         mode=mode, **({"focus": focus} if focus else {}),
-    )
-
-
-def command_send_back(args: argparse.Namespace) -> None:
-    repo, state_home = context(args)
-    root, metadata = require_pair(repo, state_home, args.pair)
-    request = template("revision-prompt.md")
-    handoff = template_path("worker-handoff.md")
-
-    def render(artifact: Path) -> str:
-        return request.safe_substitute(
-            pair=args.pair,
-            repo=str(repo),
-            artifact_path=str(artifact),
-            worker_output_path=str(root / "inbox" / "worker-handoff.md"),
-            worker_template_path=str(handoff),
-            policy_files=policy_text(repo, metadata),
-        )
-
-    response = root / "inbox" / "peer-response.md"
-    send_file(
-        root, state_home, repo, "send-back", "worker", response, "peer-response", render,
-        f"As the worker of pair {args.pair}, assess the peer feedback in {response}",
     )
 
 
@@ -1397,7 +1385,7 @@ def build_parser() -> argparse.ArgumentParser:
     status.add_argument("pair", nargs="?", help="pair name; omit to choose interactively")
     status.set_defaults(func=command_status)
 
-    sessions = sub.add_parser("sessions", help="list and select sessions of all pairs; the default command")
+    sessions = sub.add_parser("sessions", help="list and select sessions of all pairs; the default without arguments")
     add_session_list_arguments(sessions, include_role=True)
     sessions.set_defaults(func=command_sessions)
 
@@ -1412,18 +1400,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     session.set_defaults(func=command_session)
 
-    send_peer = sub.add_parser("send-peer", help="request independent research (default) or a code review")
-    send_peer.add_argument("pair")
-    send_peer.add_argument(
-        "--code-review", action="store_true",
-        help="review a code change for this request only (default: independent research)",
-    )
-    send_peer.add_argument("--focus", help="questions, scope or response requirements for either mode")
-    send_peer.set_defaults(func=command_send_peer)
-
-    send_back = sub.add_parser("send-back", help="archive peer response and send bounded feedback to worker")
-    send_back.add_argument("pair")
-    send_back.set_defaults(func=command_send_back)
+    for name, receiver, sender in (("send-peer", "peer", "worker"), ("send-back", "worker", "peer")):
+        within = sub.add_parser(name, help=f"send the {sender}'s request or answer to the {receiver}")
+        within.add_argument("pair")
+        within.add_argument(
+            "--code-review", action="store_true",
+            help="the topic is a code change, to be reviewed or already reviewed (default: independent research)",
+        )
+        within.add_argument("--focus", help="questions, scope or response requirements for either topic")
+        within.set_defaults(func=command_send_within_pair, receiver=receiver)
 
     send = sub.add_parser("send", help="send a file to the worker of another pair for assessment")
     send.add_argument("pair", help="receiving pair; may belong to another repository")
@@ -1444,7 +1429,7 @@ def build_parser() -> argparse.ArgumentParser:
     decision.add_argument("--note", default="")
     decision.set_defaults(func=command_decision)
 
-    artifacts = sub.add_parser("artifacts", help="list archived handoffs and peer responses")
+    artifacts = sub.add_parser("artifacts", help="list archived handoffs, responses and messages")
     artifacts.add_argument("pair")
     artifacts.set_defaults(func=command_artifacts)
 

@@ -1,7 +1,7 @@
-# Peer response
+# Response
 
-Name the question or change and copy the request's “In reply to” reference.
-Use the task's language unless requested otherwise. Keep only sections that
+For either role answering the other. Name the question or change and copy the
+request's “In reply to” reference. Use the task's language unless requested otherwise. Keep only sections that
 help answer the question. A short answer may be enough.
 
 ## Answer or findings

@@ -7,7 +7,8 @@ Before designing, changing, or reviewing AgentsOwl itself, read and follow the
 [AgentsOwl Constitution](docs/CONSTITUTION.md). Never impose its development
 philosophy on target projects through prompts, skills, or templates.
 
-- Keep repository policy authoritative; never turn peer feedback into an approval gate.
+- Keep repository policy authoritative; never turn feedback between worker and
+  peer into an approval gate.
 - Preserve compatibility aliases unless a migration document explains their removal.
 - Runtime state belongs outside target repositories by default.
 - Use only the Python standard library unless a new dependency is clearly justified.

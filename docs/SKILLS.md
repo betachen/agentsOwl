@@ -1,7 +1,7 @@
 # 在 Claude 和 Codex 中使用 AgentsOwl skill
 
 仓库中的 `skills/agents-owl/SKILL.md` 保存一份共享流程：识别当前 pair 和角色、
-完成任务后写入最新 handoff、独立研究或代码审查、按要求发送和回传、与其他 Pair 交换材料。它不包含任何
+完成任务后写交接、独立研究或代码审查、按要求发送、与其他 Pair 交换材料。它不包含任何
 Alchemist 特定的研究条件，目标项目的规则仍由该项目提供。
 
 安装到当前用户的两个客户端：
@@ -48,7 +48,7 @@ Claude Code：
 
 新启动的固定 pair 会话会带上 `AGENTS_OWL_PAIR`、`AGENTS_OWL_ROLE`、
 仓库、state 和输出路径，skill 可直接识别，不必再重复说明交接文件在哪里。
-skill 按当前角色操作，不按 Claude/Codex 推断角色。
+skill 不按 Claude/Codex 推断角色，也不按角色推断权限：谁可以改项目，只看你把工作交给了谁。
 
 现有运行中的 session 不会获得新增的环境变量。无需中断任务：首次加载时说明
 一次，例如 `worker explore-alpha：完成本轮并写交接`，之后沿用当前会话上下文。
@@ -62,13 +62,15 @@ skill 按当前角色操作，不按 Claude/Codex 推断角色。
 
 Worker 将本轮交接写入 `inbox/worker-handoff.md`。请它“发给 Peer 独立研究”时，
 使用默认的 `send-peer`。明确要求“发给 Peer 做代码审查”时，加上 `--code-review`。
-两种方式都支持 `--focus`，用法见[交接说明](SEND_PEER.md)。
+在 Peer 会话里说“发给 Worker 看看”，则使用 `send-back`，参数相同。
+两条命令都支持 `--focus`，用法见[交接说明](SEND_PEER.md)。
 
-Peer 将带有本轮交接标识的回复写入 `inbox/peer-response.md`。只有获得发送授权才
+Peer 把自己的请求或答复写入 `inbox/peer-response.md`，答复带上原请求的标识。只有获得发送授权才
 执行 `send-peer` 或 `send-back`。说“把这个结论告诉 builder”时，它把材料写成文件并用
-`send` 发给那个 Pair，每次都需要你开口。收到反馈后，Worker 先核对任务，再按原有授权处理；
+`send` 发给那个 Pair，每次都需要你开口。收到答复的一方先核对任务，再按原有授权处理；
+Peer 发现盲点后先报告，你说“你继续做”它才接手修改。
 收到其他 Pair 的来信时只评估和报告，等你决定。
-不会自行启动循环复核，也不会把 Peer 的建议当成开发 gate。
+不会自行启动循环复核，也不会把对方的建议当成开发 gate。
 
 Skill 采用 `skill-creator` 的按场景加载方式，将细节交给仓库已有模板和文档，
 避免把整份手册加入每次任务上下文。`solo` 和未选择 pair 的普通任务不承担交接义务。

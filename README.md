@@ -4,10 +4,10 @@ AgentsOwl 是面向研究、独立认知与知识迭代的跨厂商 AI 协作工
 为基本研究单元，让两个 Agent 围绕同一问题独立判断，让 Human 根据证据和
 关键分歧作出裁决。目标是**以最小的协作成本，获得最大的独立认知收益**。
 
-**当前 CLI** 支持 Codex 与 Claude Code 组成固定的 Worker / Advisory Peer
-配对，初始化时可选任一方担任 Worker。向 Peer 发送交接时，默认请求独立研究，
-也可指定代码审查；还可以把一份材料发给另一个 Pair 评估。发送都走客户端自己的消息通道。
-单 Agent 任务可直接用 Solo。工具用透明的 `dtach` PTY
+**当前 CLI** 支持 Codex 与 Claude Code 组成固定的 Worker / Peer
+配对，初始化时可选任一方担任 Worker。双方能力对等，默认由 Worker 主做、Peer 独立评估；
+任一方都可以请对方研究或审查代码。还可以把一份材料发给另一个 Pair 评估。发送都走
+客户端自己的消息通道。单 Agent 任务可直接用 Solo。工具用透明的 `dtach` PTY
 保护原生会话，沿用 provider 的 session ID，不复制 transcript。
 
 **长期方向** 包括多种研究分工、按需隔离上下文、跨 Pair 协作拓扑和更完整的异步
@@ -19,8 +19,10 @@ Mailbox。这些能力仍待探索，目前没有上下游登记、信件列表�
 
 - 双 AI 是核心能力。单次任务可以跳过 peer，无需强制交叉验证。
 - 项目仓库的 `AGENTS.md`、架构文档和研究规则始终拥有更高权威。
-- peer 区分硬错误、项目约束违规、建议和未知，不用直觉否决研究假设。
-- worker 可以接受、推迟或有证据地拒绝可选建议；human-only 决策仍由
+- worker / peer 是默认分工，不是等级。谁可以改项目，只看你把工作交给了谁；你说“你继续做”，
+  peer 就可以接手。
+- 评估方区分硬错误、项目约束违规、建议和未知，不用直觉否决研究假设。
+- 主做方可以接受、推迟或有证据地拒绝可选建议；human-only 决策仍由
   human 作出。
 - runtime artifact 默认位于 `~/.local/state/agents-owl/`，不污染业务仓库。
 - 所有 AgentsOwl 会话默认获得断线保护；`dtach` 只转发原始终端字节，不接管
@@ -37,7 +39,7 @@ Mailbox。这些能力仍待探索，目前没有上下游登记、信件列表�
 - Python 3.10+
 - dtach 0.9+
 - Codex CLI 和/或 Claude Code。Codex 须支持 `--no-daemon`、`--profile` 和 `codex queue`；
-  收发消息在 Codex 0.180.0 与 Claude Code 2.1.356 上实测过
+  收发消息在 Codex 0.180.0 与 Claude Code 2.1.357 上实测过
 
 工具只使用 Python 标准库。
 
@@ -118,11 +120,17 @@ agents-owl send-peer my-project                # 默认独立研究
 agents-owl send-peer my-project --code-review  # 改为审查本轮代码变更
 ```
 
-两种方式都可加 `--focus` 指定问题或范围。模式只对本次发送有效。Peer 的回复写入
+两种方式都可加 `--focus` 指定问题或范围。话题只对本次发送有效。Peer 的回复写入
 `inbox/peer-response.md`。核对任务后，按需回传给 Worker 评价。回传不会授予修改权限。
 
 ```bash
 agents-owl send-back my-project
+```
+
+`send-back` 与 `send-peer` 参数相同，也可以由 Peer 发起话题，例如接手后请 Worker 审查改动：
+
+```bash
+agents-owl send-back my-project --code-review
 ```
 
 全新的 Codex 会话要先有第一条消息才能收信。此时命令报 `nothing was sent`，并给出一句可以
@@ -153,7 +161,7 @@ agents-owl decision my-project skip-peer --note 'Low-risk local change; project 
     "AGENTS.md",
     "docs/ARCHITECTURE.md"
   ],
-  "collaboration_note": "Peer feedback is advisory; human retains project decisions."
+  "collaboration_note": "Feedback between worker and peer is advisory; human retains project decisions."
 }
 ```
 
@@ -163,15 +171,15 @@ agents-owl decision my-project skip-peer --note 'Low-risk local change; project 
 ## 常用命令
 
 ```text
-agents-owl [sessions] [--provider codex|claude] [--role worker|peer] [--global] [--no-select]
-agents-owl i [--provider codex|claude] [--global]
-agents-owl r [--provider codex|claude] [--global]
+agents-owl sessions [--provider codex|claude] [--role worker|peer] [--global] [--no-select]
+agents-owl i [--provider codex|claude] [--global] [--no-select]
+agents-owl r [--provider codex|claude] [--global] [--no-select]
 agents-owl solo claude|codex [--name NAME] [--fresh]
 agents-owl status [PAIR]
 agents-owl init PAIR [--codex-worker]
 agents-owl session PAIR worker|peer [--codex-worker] [--fresh]
 agents-owl send-peer PAIR [--code-review] [--focus TEXT]
-agents-owl send-back PAIR
+agents-owl send-back PAIR [--code-review] [--focus TEXT]
 agents-owl send PAIR --file FILE
 agents-owl archive-worker PAIR
 agents-owl archive-peer PAIR
@@ -179,6 +187,9 @@ agents-owl artifacts PAIR
 agents-owl show-latest PAIR [--kind worker|peer]
 agents-owl decision PAIR accept|revise|reject|fork|skip-peer [--note TEXT]
 ```
+
+不带任何参数的 `agents-owl` 等同于 `agents-owl sessions`；要加选项时必须写出 `sessions`，例如用
+`agents-owl sessions --global` 查看本机所有项目的 pair。
 
 全局选项必须放在子命令之前：
 

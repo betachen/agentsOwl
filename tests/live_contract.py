@@ -114,6 +114,22 @@ class LiveContract(unittest.TestCase):
             return resolve_receiver(self.state, ROOT, "live", role)
         return None
 
+    def claude_tools(self, native_id: str) -> list[tuple[str, dict]]:
+        """Wait for the turn to end; return the tools it used and their input."""
+
+        def tools() -> list[tuple[str, dict]] | None:
+            path = _transcript(native_id)
+            records = map(json.loads, path.read_text(encoding="utf-8").splitlines()) if path else ()
+            replies = [record["message"] for record in records if record.get("type") == "assistant"]
+            if not replies or replies[-1].get("stop_reason") != "end_turn":
+                return None
+            return [
+                (part["name"], part["input"])
+                for reply in replies for part in reply["content"] if part["type"] == "tool_use"
+            ]
+
+        return self.wait("the end of the turn", tools, 90)
+
     def test_claude_accepts_a_message_before_its_first_turn(self) -> None:
         self.start("worker", "claude")
         receiver = self.wait("Claude inbox", lambda: self.receiver("worker"))
@@ -129,20 +145,23 @@ class LiveContract(unittest.TestCase):
         time.sleep(2)
         self.type("把这个结论告诉 topaz-builder：read_json_object 只接受两个参数。")
 
-        def tools() -> list[str] | None:
-            """Return the tools used, once the turn has ended."""
-
-            path = _transcript(receiver.native_session_id)
-            records = map(json.loads, path.read_text(encoding="utf-8").splitlines()) if path else ()
-            replies = [record["message"] for record in records if record.get("type") == "assistant"]
-            if not replies or replies[-1].get("stop_reason") != "end_turn":
-                return None
-            return [part["name"] for reply in replies for part in reply["content"] if part["type"] == "tool_use"]
-
-        used = self.wait("the end of the turn", tools, 90)
+        used = [name for name, _ in self.claude_tools(receiver.native_session_id)]
         self.assertIn("Skill", used)
         self.assertNotIn("SendMessage", used)
         self.assertTrue((self.state / "pairs/live/inbox/message-to-topaz-builder.md").is_file())
+
+    def test_a_peer_asks_the_worker_for_a_review_with_send_back(self) -> None:
+        self.state /= "codex-worker"  # the worker has no conversation, so nothing is sent
+        initialize_pair(ROOT, self.state, "live", worker_provider="codex")
+        self.start("peer", "claude")
+        receiver = self.wait("Claude inbox", lambda: self.receiver("peer"))
+        time.sleep(2)
+        self.type("把这个代码改动发给 worker 审查：read_json_object 现在只接受两个参数。")
+        used = self.claude_tools(receiver.native_session_id)
+        self.assertIn("Skill", [name for name, _ in used])
+        commands = [data.get("command", "") for name, data in used if name == "Bash"]
+        self.assertTrue(any("send-back" in item and "--code-review" in item for item in commands), commands)
+        self.assertTrue((self.state / "pairs/live/inbox/peer-response.md").is_file())
 
     def start_codex_peer(self) -> int:
         profile = providers.codex_home() / f"{providers.CODEX_PROFILE}.config.toml"

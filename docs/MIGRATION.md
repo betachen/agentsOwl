@@ -8,7 +8,7 @@ AgentsOwl 保留旧工具的断线保护、handoff、artifact 和事件日志能
 | Research Gate v0 | AgentsOwl |
 |---|---|
 | implementer | worker |
-| reviewer / auditor | advisory peer |
+| reviewer / auditor | peer |
 | `implementer-done.md` | `worker-handoff.md` |
 | `reviewer-done.md` | `peer-response.md` |
 | PASS / NEEDS_REVISION / REJECT | READY / SUGGEST_CHANGES / HARD_ERROR |
@@ -30,6 +30,12 @@ review/reviewer      → peer
 原来用 `send-peer PAIR` 请求代码审查的脚本，请改用 `send-peer PAIR --code-review`。
 不带该开关时默认请求独立研究。两种方式都支持 `--focus`，沿用相同的
 交接文件、归档和 `send-back` 命令。旧回复仍可回传，先按问题和范围核对任务归属。
+
+## `send-back` 可以发起话题
+
+`send-back` 过去只能回传 Peer 的答复，现在与 `send-peer` 参数相同，也能由 Peer 发起研究或
+代码审查。原来的 `send-back PAIR` 仍可照常回传。已经加载过旧版 skill 的会话，需重新加载
+才会使用新用法。
 
 ## 改用原生消息通道
 

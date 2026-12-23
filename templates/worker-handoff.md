@@ -1,6 +1,7 @@
-# Worker handoff
+# Handoff
 
-Use only what helps a peer answer this question. Keep the handoff short and
+For either role asking the other for an assessment. Say so at the top, and use
+only what helps the other answer this question. Keep the handoff short and
 self-contained. Reference sources instead of copying code, full diffs, logs
 or conversations. Omit irrelevant sections.
 

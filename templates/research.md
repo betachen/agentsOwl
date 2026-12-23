@@ -2,7 +2,7 @@
 
 Start with the question, constraints and observations. When the question and
 sources are available separately, form your own assessment before consulting
-the worker's conclusions. A code change is not required.
+the sender's conclusions. A code change is not required.
 
 What does the evidence establish? Distinguish observations from assumptions
 and inferences. Where useful, test a competing explanation, find a counterexample
