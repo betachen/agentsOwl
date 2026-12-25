@@ -67,6 +67,9 @@ agents-owl session my-project worker  # 另一个终端用 peer 启动协作方
 恢复 pair 依赖 Claude 的原生历史，而 Claude 默认会清理旧会话。需要长期保留时，在
 `~/.claude/settings.json` 中调大 `cleanupPeriodDays`（例如 3650）。
 
+会话完成而你还没切过去看时，它的标签标题前会出现 🍎，切进去就消失，见
+[未查看标记](docs/SESSIONS.md#未查看标记)。
+
 可选的单 alias 入口：
 
 ```bash
@@ -75,6 +78,7 @@ alias ff='/path/to/agentsOwl/bin/agents-owl'
 ff                 # 当前项目的全部 pair，一行一个：方向键选择，回车进入
 ff i               # 只列 worker
 ff r               # 只列 peer，进入时显示最近上下文
+ff -n              # 同 ff，但会话完成后不在标签标题前加 🍎
 ff solo claude     # 当前目录的独立 Claude；不需要 pair
 ff solo codex      # 当前目录的独立 Codex
 ```
@@ -188,7 +192,7 @@ agents-owl show-latest PAIR [--kind worker|peer]
 agents-owl decision PAIR accept|revise|reject|fork|skip-peer [--note TEXT]
 ```
 
-不带任何参数的 `agents-owl` 等同于 `agents-owl sessions`；要加选项时必须写出 `sessions`，例如用
+不写子命令的 `agents-owl` 等同于 `agents-owl sessions`；要加它的选项时必须写出 `sessions`，例如用
 `agents-owl sessions --global` 查看本机所有项目的 pair。当前项目没有 pair 时，终端里的列表会自动改为显示所有项目。
 
 全局选项必须放在子命令之前：

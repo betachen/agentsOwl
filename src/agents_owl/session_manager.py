@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .runtime_redraw import attach_with_redraw
+from .unseen_mark import watch_for_unseen_result
 
 
 class SessionManagerError(RuntimeError):
@@ -101,6 +102,7 @@ def launch_runtime(
     selected_environment.update(environment)
     argv = [*dtach, "-c", str(runtime_socket), "-z", "-r", "winch", *command]
     try:
+        watch_for_unseen_result(attaching=False)  # skipped by ff -n
         os.chdir(repo)
         os.execvpe(argv[0], argv, selected_environment)
     except OSError as exc:
@@ -113,6 +115,7 @@ def attach_runtime(runtime_socket: str) -> None:
     dtach = require_dtach()
     argv = [*dtach, "-a", runtime_socket, "-z", "-r", "ctrl_l"]
     try:
+        watch_for_unseen_result(attaching=True)  # skipped by ff -n
         if os.isatty(0):
             attach_with_redraw(argv, runtime_socket)
         else:

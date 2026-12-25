@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 from .delivery import UNAVAILABLE, UNKNOWN, claude_inbox, post_claude_message, queue_codex_message
 from .picker import can_pick, pick
+from . import unseen_mark
 from .providers import codex_args, codex_process_holds, codex_thread_is_held
 from .session_manager import (
     SessionManagerError,
@@ -1385,7 +1386,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--repo", help="repository root; defaults to AGENTS_OWL_REPO or current Git root")
     parser.add_argument("--state-home", help="runtime state root; defaults to AGENTS_OWL_STATE_HOME or XDG state")
-    sub = parser.add_subparsers(dest="command_name", required=True)
+    parser.add_argument(
+        "-n", "--no-mark", action="store_true",
+        help=f"for this connection, do not put {unseen_mark.MARK} before the tab title of a finished session",
+    )
+    sub = parser.add_subparsers(dest="command_name")
 
     solo = sub.add_parser("solo", help="start or reconnect an independent agent in the current directory")
     solo.add_argument("provider", choices=("claude", "codex"))
@@ -1480,7 +1485,11 @@ def add_session_list_arguments(parser: argparse.ArgumentParser, *, include_role:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     selected_argv = sys.argv[1:] if argv is None else argv
-    args = parser.parse_args(selected_argv or ["sessions"])
+    args = parser.parse_args(selected_argv)
+    if args.command_name is None:
+        args = parser.parse_args([*selected_argv, "sessions"])
+    if args.no_mark:
+        unseen_mark.enabled = False
     try:
         args.func(args)
     except SessionManagerError as exc:

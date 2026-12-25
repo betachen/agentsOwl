@@ -11,7 +11,8 @@ terminal ⇄ dtach PTY ⇄ Claude/Codex native TUI
 
 `dtach` master 持有 PTY。SSH 或终端异常消失时，只有前端连接断开，正在推理、
 调用工具或写代码的 agent 继续运行。它不解释终端数据流，因此没有窗口、状态
-栏、copy mode 或额外 UI。
+栏、copy mode 或额外 UI。唯一的例外是[未查看标记](#未查看标记)，它只在前端连接一侧
+工作，不涉及 `dtach` master。
 
 会话身份始终是 provider 自己的原生 session ID，transcript 归 Claude/Codex 所有。
 AgentsOwl 只记录 pair 的每个角色绑定哪个原生会话，默认写在：
@@ -138,6 +139,26 @@ detach 键返回当前 shell；agent 和正在运行的任务继续。`Ctrl+Z` s
 并短暂改变 runtime 的行数，再恢复当前终端尺寸，以刷新忽略 `Ctrl-L` 的
 缓存界面（例如 Claude 详情视图）。这一过程约需 0.25 秒，可能有一次轻微
 闪动；尺寸刷新不会发送键盘输入，也不会切换视图或重新启动 agent。
+
+### 未查看标记
+
+同时开着多个 SSH 标签时，容易分不清哪个会话已完成而你还没看过。有些终端（例如 GNOME Terminal）
+不会为后台标签的响铃做任何提示，所以 `ff` 把标记写进标签标题：agent 响铃时，如果你不在那个
+标签，标题前加上 🍎；切进去后恢复原标题。
+
+```bash
+ff -n      # 这一次连接不加标记；也可以写在命令前，如 ff -n i
+```
+
+- 图标是 `src/agents_owl/unseen_mark.py` 开头的 `MARK`，可直接改成别的。
+- 开关和图标在连接时确定。已连接的会话按 `Ctrl+\` 离开再接回即可更换，任务不中断。
+- 客户端要在完成时响铃。Claude 用返回 `terminalSequence` 的 `Stop` hook；Codex 在 `[tui]` 中设置
+  `notification_method = "bel"` 和 `notification_condition = "always"`。
+- 终端要支持焦点报告，并显示程序设置的标题；不支持时不会出现标记，其他功能照常。
+- 断开期间的响铃不会补上。
+
+为此 `ff` 在终端与 `dtach` 前端之间转发数据，原有内容不变，只插入标题。它出错只会断开连接，
+不影响运行中的 agent。加 `-n` 时不经过这一层。
 
 ## 列表与生命周期
 
