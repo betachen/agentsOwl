@@ -1325,15 +1325,24 @@ def choose_pair_session(table: PairTable) -> PairRuntimeRecord:
 
 def command_sessions(args: argparse.Namespace) -> None:
     repo, state_home = context(args)
+    interactive = not args.no_select and can_pick()
+    # Offer other projects only to a user at the terminal: a script or an agent
+    # would take them for this project's. Pairs hidden by a filter still count.
+    elsewhere = interactive and not args.global_scope and not initialized_pairs(state_home, repo)
+    all_projects = args.global_scope or elsewhere
     table = pair_table(pair_runtime_records(
         state_home,
-        repo=None if args.global_scope else repo,
+        repo=None if all_projects else repo,
         provider=args.provider,
         role=args.role,
-    ), show_project=args.global_scope)
-    if args.no_select or not table.rows or not can_pick():
+    ), show_project=all_projects)
+    if not interactive or not table.rows:
         table.print()
+        if interactive and not initialized_pairs(state_home):
+            print("create one with: agents-owl init PAIR")
         return
+    if elsewhere:
+        print(f"no pairs in {repo.name}; showing all projects")
     selected = choose_pair_session(table)
     if selected.state == "running":
         native_id = (

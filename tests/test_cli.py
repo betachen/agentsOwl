@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import tempfile
@@ -126,6 +127,52 @@ class AgentsOwlTests(unittest.TestCase):
                 choose_pair(self.repo, self.state)
         with patch("agents_owl.cli.can_pick", return_value=False), self.assertRaises(SessionManagerError):
             choose_pair(self.repo, self.state)
+
+    def list_sessions(self, *arguments: str, terminal: bool = True) -> tuple[str, str]:
+        """Return what `ff` printed and the table it offered; the first worker is chosen."""
+
+        args = build_parser().parse_args(
+            ["--repo", str(self.repo), "--state-home", str(self.state), *(arguments or ["sessions"])]
+        )
+        with patch("agents_owl.cli.can_pick", return_value=terminal), patch(
+            "agents_owl.cli.pick", return_value=(0, "worker")
+        ) as pick, patch("agents_owl.cli.runtime_state", return_value="running"), patch(
+            "agents_owl.cli.attach_runtime"
+        ) as self.attach, patch("sys.stdout", new_callable=io.StringIO) as output:
+            args.func(args)
+            offered = "\n".join(pick.call_args.args[0]()) if pick.called else ""
+        return output.getvalue(), offered
+
+    def test_a_project_without_pairs_offers_those_of_all_projects(self) -> None:
+        other = self.root / "other"
+        other.mkdir()
+        initialize_pair(other, self.state, "elsewhere")
+        for arguments in ((), ("i",)):
+            with self.subTest(arguments=arguments):
+                printed, offered = self.list_sessions(*arguments)
+                self.assertEqual(printed, "no pairs in repo; showing all projects\n")
+                self.assertRegex(offered, r"project\n  1  elsewhere .* other$")
+                self.attach.assert_called_once_with(
+                    str(pair_runtime_socket(self.state, other, "elsewhere", "worker"))
+                )
+
+        # Scripts and agents asked about this project only.
+        self.assertEqual(self.list_sessions("sessions", "--no-select"), ("no pairs\n", ""))
+        self.assertEqual(self.list_sessions(terminal=False), ("no pairs\n", ""))
+
+        # One pair here is enough to stay here, even when a filter hides it.
+        initialize_pair(self.repo, self.state, "here")
+        printed, offered = self.list_sessions()
+        self.assertEqual(printed, "")
+        self.assertIn("here", offered)
+        self.assertNotIn("elsewhere", offered)
+        self.assertEqual(self.list_sessions("i", "--provider", "codex"), ("no pairs\n", ""))
+
+    def test_without_any_pair_the_list_tells_how_to_create_one(self) -> None:
+        hint = "no pairs\ncreate one with: agents-owl init PAIR\n"
+        self.assertEqual(self.list_sessions(), (hint, ""))
+        self.assertEqual(self.list_sessions("sessions", "--global"), (hint, ""))
+        self.assertEqual(self.list_sessions(terminal=False), ("no pairs\n", ""))
 
     def test_worker_selector_attaches_a_running_fixed_pair(self) -> None:
         initialize_pair(self.repo, self.state, "demo")

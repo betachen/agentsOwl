@@ -159,6 +159,10 @@ agents-owl sessions --global   # 包含其他项目的 pair
 ↑↓/number pair   ←→ worker/peer   Enter open   q quit
 ```
 
+当前项目没有 pair 时，`ff`、`ff i`、`ff r` 先提示 `no pairs in 项目名; showing all projects`，再给出
+`--global` 的列表，此时回车进入的是其他项目的会话。`--no-select`、pipe 和脚本仍只报告当前项目；
+项目有 pair、只是被 `--provider` 筛空时，也不会改列其他项目。
+
 选中的会话显示为反色色块，开始时停在第一行的 worker：
 
 - `↑` / `↓` 换 pair，`←` / `→` 换 worker 或 peer，回车进入；

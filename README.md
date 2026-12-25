@@ -189,7 +189,7 @@ agents-owl decision PAIR accept|revise|reject|fork|skip-peer [--note TEXT]
 ```
 
 不带任何参数的 `agents-owl` 等同于 `agents-owl sessions`；要加选项时必须写出 `sessions`，例如用
-`agents-owl sessions --global` 查看本机所有项目的 pair。
+`agents-owl sessions --global` 查看本机所有项目的 pair。当前项目没有 pair 时，终端里的列表会自动改为显示所有项目。
 
 全局选项必须放在子命令之前：
 
