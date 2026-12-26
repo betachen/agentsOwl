@@ -206,7 +206,6 @@ agents-owl --repo /path/to/project --state-home /path/to/state status my-project
 ```text
 AGENTS_OWL_REPO
 AGENTS_OWL_STATE_HOME
-AGENTS_OWL_DTACH_CMD
 ```
 
 ## 测试

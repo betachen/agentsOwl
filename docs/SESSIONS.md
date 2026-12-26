@@ -37,8 +37,6 @@ runtime socket 默认写在：
 sudo apt install dtach
 ```
 
-如果可执行文件不叫 `dtach`，可以设置 `AGENTS_OWL_DTACH_CMD`。
-
 ### Codex 的 profile
 
 首次启动 Codex 时，AgentsOwl 创建 `~/.codex/agents-owl.config.toml`，并用

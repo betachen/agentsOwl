@@ -66,6 +66,11 @@ review/reviewer      → peer
 - 模型等选项：写在客户端自己的配置中。
 - 独立会话：`ff solo claude|codex`，或直接运行原生客户端。
 
+## 移除 `AGENTS_OWL_DTACH_CMD`
+
+`ff` 现在固定运行 `PATH` 中的 `dtach`，不再由环境变量指定。如果你的可执行文件不叫 `dtach`，
+在 `PATH` 中放一个同名的符号链接即可。设置过该变量的可以删除，它不再起作用。
+
 ## 移除 topic 会话
 
 按 topic 单独建立的会话与 pair 功能重叠，已移除；所有协作会话统一使用 pair。

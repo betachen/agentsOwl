@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shlex
 import shutil
 import socket
 import stat
@@ -22,17 +21,12 @@ class SessionManagerError(RuntimeError):
     """Raised for a user-facing session management failure."""
 
 
-def dtach_command() -> list[str]:
-    return shlex.split(os.environ.get("AGENTS_OWL_DTACH_CMD", "dtach"))
-
-
 def require_dtach() -> list[str]:
-    command = dtach_command()
-    if not command or shutil.which(command[0]) is None:
+    if shutil.which("dtach") is None:
         raise SessionManagerError(
             "dtach is required for disconnect-safe sessions; install it with: sudo apt install dtach"
         )
-    return command
+    return ["dtach"]
 
 
 def runtime_state(runtime_socket: str | None) -> str:
