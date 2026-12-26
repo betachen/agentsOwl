@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
 import pty
@@ -13,6 +14,7 @@ import tempfile
 import termios
 import time
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -37,6 +39,26 @@ while True:
         if not data:
             break
         pending += data.replace(b'\\x0c', b'')
+"""
+
+# Model Codex 0.180.0: Ctrl+L drops the conversation from the screen for good;
+# a real size change draws what is left of it again.
+CODEX_TUI = """
+import os, select, signal, tty
+tty.setraw(0)
+signal.signal(signal.SIGWINCH, lambda *args: None)
+previous, conversation = None, 'LATEST-REPLY'
+while True:
+    size = os.get_terminal_size(0)
+    if size != previous:
+        previous = size
+        os.write(1, f'FRAME {size.lines} {size.columns} {conversation}\\n'.encode())
+    if select.select([0], [], [], 0.01)[0]:
+        data = os.read(0, 1024)
+        if not data:
+            break
+        if b'\\x0c' in data:
+            conversation = 'CLEARED'
 """
 
 
@@ -79,12 +101,12 @@ class RedrawTests(unittest.TestCase):
         packets = [call.args[0] for call in control.sendall.call_args_list]
         self.assertEqual(packets, [bytes((3, 0)) + struct.pack("@4H", 27, 127, 0, 0), bytes((3, 0)) + resized])
 
-    @unittest.skipUnless(shutil.which("dtach"), "dtach is required for PTY integration")
-    def test_reconnect_repaints_cached_view_and_preserves_input_and_runtime(self) -> None:
+    @contextlib.contextmanager
+    def runtime(self, program: str) -> Iterator[tuple[str, subprocess.Popen]]:
         with tempfile.TemporaryDirectory(prefix="owl-redraw-") as directory:
             socket_path = str(Path(directory) / "runtime.sock")
             server = subprocess.Popen(
-                ["dtach", "-N", socket_path, sys.executable, "-u", "-c", CACHED_TUI],
+                ["dtach", "-N", socket_path, sys.executable, "-u", "-c", program],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -96,29 +118,49 @@ class RedrawTests(unittest.TestCase):
                     self.assertIsNone(server.poll(), "dtach daemon exited during startup")
                     self.assertLess(time.monotonic(), deadline, "runtime did not start")
                     time.sleep(0.01)
-                old = ["dtach", "-a", socket_path, "-z", "-r", "ctrl_l"]
-                self.run_client(old, expect_frame=True, draft=b"draft")
-                # This is the reported failure: reattach succeeds but produces
-                # only terminal escape codes, since Ctrl+L does not repaint.
-                self.run_client(old, expect_frame=False)
-                fixed = [
-                    sys.executable, "-c",
-                    "from agents_owl.session_manager import attach_runtime; "
-                    "import sys; attach_runtime(sys.argv[1])",
-                    socket_path,
-                ]
-                for disconnect in (False, True, False):
-                    self.run_client(
-                        fixed, expect_frame=True, expected_draft=b"draft", disconnect=disconnect,
-                    )
-                    self.assertIsNone(server.poll(), "detach terminated the runtime")
+                yield socket_path, server
             finally:
                 server.terminate()
                 server.wait(timeout=3)
 
+    @staticmethod
+    def attach_command(socket_path: str, provider: str) -> list[str]:
+        return [
+            sys.executable, "-c",
+            "from agents_owl.session_manager import attach_runtime; "
+            "import sys; attach_runtime(*sys.argv[1:])",
+            socket_path, provider,
+        ]
+
+    @unittest.skipUnless(shutil.which("dtach"), "dtach is required for PTY integration")
+    def test_reconnect_repaints_cached_view_and_preserves_input_and_runtime(self) -> None:
+        with self.runtime(CACHED_TUI) as (socket_path, server):
+            old = ["dtach", "-a", socket_path, "-z", "-r", "ctrl_l"]
+            self.run_client(old, expect_frame=True, draft=b"draft")
+            # This is the reported failure: reattach succeeds but produces
+            # only terminal escape codes, since Ctrl+L does not repaint.
+            self.run_client(old, expect_frame=False)
+            fixed = self.attach_command(socket_path, "claude")
+            for disconnect in (False, True, False):
+                self.run_client(
+                    fixed, expect_frame=True, expected=b"draft".hex().encode(), disconnect=disconnect,
+                )
+                self.assertIsNone(server.poll(), "detach terminated the runtime")
+
+    @unittest.skipUnless(shutil.which("dtach"), "dtach is required for PTY integration")
+    def test_reconnecting_to_codex_shows_the_conversation_every_time(self) -> None:
+        """Reported: a Codex kept running for a background command came back empty."""
+
+        with self.runtime(CODEX_TUI) as (socket_path, server):
+            for _ in range(3):
+                self.run_client(
+                    self.attach_command(socket_path, "codex"), expect_frame=True, expected=b"LATEST-REPLY",
+                )
+                self.assertIsNone(server.poll(), "detach terminated the runtime")
+
     def run_client(
         self, command: list[str], *, expect_frame: bool,
-        draft: bytes = b"", expected_draft: bytes = b"", disconnect: bool = False,
+        draft: bytes = b"", expected: bytes = b"", disconnect: bool = False,
     ) -> None:
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("@4H", 28, 127, 0, 0))
@@ -128,7 +170,7 @@ class RedrawTests(unittest.TestCase):
         )
         try:
             output = b""
-            expected = b"FRAME 28 127 " + expected_draft.hex().encode()
+            expected = b"FRAME 28 127 " + expected
             deadline = time.monotonic() + (3 if expect_frame else 0.5)
             while time.monotonic() < deadline:
                 if select.select([master], [], [], 0.05)[0]:

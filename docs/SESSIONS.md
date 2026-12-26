@@ -133,8 +133,9 @@ detach 键返回当前 shell；agent 和正在运行的任务继续。`Ctrl+Z` s
 连接异常中断后，用 `ff` 选择 `running` 会话，或再次执行
 `ff session PAIR worker|peer`，即可接回；不会启动第二个 TUI。
 
-重新连接时 AgentsOwl 保留原有 `Ctrl-L` 重绘请求，
-并短暂改变 runtime 的行数，再恢复当前终端尺寸，以刷新忽略 `Ctrl-L` 的
+重新连接时，Claude 会收到 `Ctrl-L` 重绘请求。Codex 不会，因为它收到 `Ctrl-L` 会清掉屏幕上的对话，
+之后的连接也看不到；尺寸变化时它会自己重画对话。随后 AgentsOwl 对两者都
+短暂改变 runtime 的行数，再恢复当前终端尺寸，以刷新忽略 `Ctrl-L` 的
 缓存界面（例如 Claude 详情视图）。这一过程约需 0.25 秒，可能有一次轻微
 闪动；尺寸刷新不会发送键盘输入，也不会切换视图或重新启动 agent。
 

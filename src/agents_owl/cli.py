@@ -691,12 +691,12 @@ def command_session(args: argparse.Namespace) -> None:
     role = args.role
     session = session_name(args.pair, role)
     runtime_socket = pair_runtime_socket(state_home, repo, args.pair, role)
-    if runtime_state(str(runtime_socket)) == "running":
-        attach_runtime(str(runtime_socket))
-        return
     # Who runs and which conversation it owns come only from the pair's records,
     # so what is running always matches the conversation that messages go to.
     provider = role_provider(role, pair_worker_provider(state_home, args.pair))
+    if runtime_state(str(runtime_socket)) == "running":
+        attach_runtime(str(runtime_socket), provider)
+        return
     bindings = root / "native-sessions.json"
     extra, native_id, resumed = native_session_args(
         bindings, role, session, provider, fresh=getattr(args, "fresh", False),
@@ -1184,7 +1184,7 @@ def command_solo(args: argparse.Namespace) -> None:
         print(f"attaching solo {provider} ({name}) in {repo}", flush=True)
         if provider == "codex":
             print("Full transcript: press Ctrl+T after attach; press q to return.", flush=True)
-        attach_runtime(str(runtime_socket))
+        attach_runtime(str(runtime_socket), provider)
         return
     # Same directory + provider + name means the same native conversation.
     bindings = state_home / "solo" / "native-sessions.json"
@@ -1440,7 +1440,7 @@ def command_sessions(args: argparse.Namespace) -> None:
             # A live runtime is already showing the native TUI. Do not inject
             # Ctrl+T into Codex here: that opens the transcript browser and
             # leaves the user in a view that requires q to return.
-            attach_runtime(selected.runtime_socket)
+            attach_runtime(selected.runtime_socket, selected.provider)
             return
         print("replaying recent Codex transcript", flush=True)
     else:

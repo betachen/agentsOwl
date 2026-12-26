@@ -183,14 +183,14 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(termios.tcgetattr(self.slave), self.settings)
 
         # The agent does not ask for reports again; the new connection must.
-        self.connect("attach_runtime(sys.argv[1])")
+        self.connect("attach_runtime(sys.argv[1], 'claude')")
         self.press(b"", b"\x1b[?1004h")
         self.press(LEAVE + b"b", "\x07\x1b]0;🍎 ".encode())
 
         # A lost SSH connection ends the clients but not the agent.
         os.killpg(self.client.pid, signal.SIGHUP)
         self.assertEqual(self.client.wait(timeout=3), -signal.SIGHUP)
-        self.connect("attach_runtime(sys.argv[1])")
+        self.connect("attach_runtime(sys.argv[1], 'claude')")
         self.press(b"s", b"GOT 300000.")
         self.press(b"q", b"\x1b[?1004l")
         self.assertEqual(self.client.wait(timeout=3), 0)

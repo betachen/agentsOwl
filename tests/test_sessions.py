@@ -75,7 +75,7 @@ class RuntimeTests(unittest.TestCase):
         ), patch("agents_owl.session_manager.os.isatty", return_value=True), patch(
             "agents_owl.session_manager.attach_with_redraw"
         ) as execute:
-            attach_runtime("/tmp/agent.sock")
+            attach_runtime("/tmp/agent.sock", "claude")
         execute.assert_called_once_with(
             ["dtach", "-a", "/tmp/agent.sock", "-z", "-r", "ctrl_l"],
             "/tmp/agent.sock",

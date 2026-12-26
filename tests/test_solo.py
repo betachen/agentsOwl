@@ -77,7 +77,7 @@ class SoloTests(unittest.TestCase):
             "agents_owl.cli.launch_runtime"
         ) as launch:
             args.func(args)
-        attach.assert_called_once_with(str(runtime_socket))
+        attach.assert_called_once_with(str(runtime_socket), "codex")
         launch.assert_not_called()
 
     def launched_command(self, provider: str, *options: str) -> list[str]:

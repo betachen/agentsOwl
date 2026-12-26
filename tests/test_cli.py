@@ -153,7 +153,7 @@ class AgentsOwlTests(unittest.TestCase):
                 self.assertEqual(printed, "no pairs in repo; showing all projects\n")
                 self.assertRegex(offered, r"project\n  1  elsewhere .* other$")
                 self.attach.assert_called_once_with(
-                    str(pair_runtime_socket(self.state, other, "elsewhere", "worker"))
+                    str(pair_runtime_socket(self.state, other, "elsewhere", "worker")), "claude"
                 )
 
         # Scripts and agents asked about this project only.
@@ -194,7 +194,7 @@ class AgentsOwlTests(unittest.TestCase):
         ), patch("agents_owl.cli.attach_runtime") as attach:
             command_sessions(args)
 
-        attach.assert_called_once_with(expected_socket)
+        attach.assert_called_once_with(expected_socket, "claude")
 
     def test_peer_selector_attaches_codex_without_opening_transcript(self) -> None:
         initialize_pair(self.repo, self.state, "demo")
@@ -216,7 +216,17 @@ class AgentsOwlTests(unittest.TestCase):
         ), patch("agents_owl.cli.attach_runtime") as attach:
             command_sessions(args)
 
-        attach.assert_called_once_with(expected_socket)
+        attach.assert_called_once_with(expected_socket, "codex")
+
+        # Naming the session instead of choosing it connects the same way.
+        args = build_parser().parse_args(
+            ["--repo", str(self.repo), "--state-home", str(self.state), "session", "demo", "peer"]
+        )
+        with patch("agents_owl.cli.runtime_state", return_value="running"), patch(
+            "agents_owl.cli.attach_runtime"
+        ) as attach:
+            args.func(args)
+        attach.assert_called_once_with(expected_socket, "codex")
 
     def test_reverse_peer_selector_attaches_claude_without_codex_replay(self) -> None:
         initialize_pair(self.repo, self.state, "reverse", worker_provider="codex")
@@ -234,7 +244,7 @@ class AgentsOwlTests(unittest.TestCase):
         ) as attach:
             command_sessions(args)
         idle.assert_not_called()
-        attach.assert_called_once_with(expected_socket)
+        attach.assert_called_once_with(expected_socket, "claude")
 
     def test_idle_peer_restarts_same_codex_session_to_replay_history(self) -> None:
         initialize_pair(self.repo, self.state, "demo")

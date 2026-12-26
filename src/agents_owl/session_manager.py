@@ -103,11 +103,14 @@ def launch_runtime(
         raise SessionManagerError(f"could not start protected runtime: {exc}") from exc
 
 
-def attach_runtime(runtime_socket: str) -> None:
+def attach_runtime(runtime_socket: str, provider: str) -> None:
     if runtime_state(runtime_socket) != "running":
         raise SessionManagerError(f"runtime is not running: {runtime_socket}")
     dtach = require_dtach()
-    argv = [*dtach, "-a", runtime_socket, "-z", "-r", "ctrl_l"]
+    # Ctrl+L makes Codex forget the conversation on its screen. Without it, Codex
+    # draws the conversation again when the size changes, as it does below.
+    redraw = "winch" if provider == "codex" else "ctrl_l"
+    argv = [*dtach, "-a", runtime_socket, "-z", "-r", redraw]
     try:
         watch_for_unseen_result(attaching=True)  # skipped by ff -n
         if os.isatty(0):
