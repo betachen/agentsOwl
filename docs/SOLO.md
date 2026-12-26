@@ -2,18 +2,36 @@
 
 ```bash
 cd /path/to/your/task
-ff solo claude
-# 或
-ff solo codex
+ff solo
 ```
 
 无需 `init`、pair 或交接文件。直接启动 PATH 中的 `claude` /
 `codex`，由 dtach 保持后台运行，保留 agent 原生交互界面。
 
+## 进入哪个会话
+
+`ff solo` 只看当前目录的 solo 会话，按以下顺序决定：
+
+1. 有正在运行的：只有一个就直接接回，有多个就列出来选择。
+2. 都没有运行，但有可以恢复的对话：只有一个就直接恢复，有多个就列出来选择。
+3. 都没有：选择 Claude 或 Codex，启动新会话。
+
+```text
+solo in my-task
+  #  agent   name     state
+  1  claude  default  running
+  2  codex   default  running
+
+↑↓/number   Enter open   q quit
+```
+
+想跳过选择，或者在已有会话之外再开另一种 agent，就写明 `ff solo claude` 或 `ff solo codex`。
+在脚本或管道里不弹出列表，需要选择时直接报错。
+
 ## 离开与返回
 
 按 `Ctrl+\` 返回 shell，任务继续。SSH 断开也不会结束后台 agent。
-回到同一目录，执行原命令即可重连，例如 `ff solo claude`。
+回到同一目录，执行 `ff solo` 即可重连。
 
 重新 attach 后，原生 TUI 通常只显示当前视图，不会把整段旧对话重新绘制到主
 界面。这不代表上下文丢失。Codex 中按 `Ctrl+T` 打开完整 transcript，用方向键
@@ -28,8 +46,10 @@ ff solo claude --name explore
 ff solo codex --name quick-fix
 ```
 
-每条命令都是独立会话，重连时使用相同命令。正常退出 agent（`Ctrl+D`、
-`/exit`、`/quit`）会结束对应 runtime；下次使用同一命令会恢复同一个 provider
+每条命令都是独立会话。重连时使用相同命令，或用 `ff solo` 从列表中选择；`ff solo --name quick-fix`
+只在这个名称里找。用 `--name` 新开的 Codex 会话要在第一条消息之后才会出现在列表里。
+
+正常退出 agent（`Ctrl+D`、`/exit`、`/quit`）会结束对应 runtime；下次使用同一命令会恢复同一个 provider
 原生对话（Claude `--resume <id>`、Codex `resume <id>`），上下文保持不变。
 如果上次没有产生任何对话，Claude 沿用同一 ID 重新开始，Codex 启动新会话。
 

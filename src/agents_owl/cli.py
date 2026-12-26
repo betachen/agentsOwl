@@ -37,6 +37,7 @@ from .session_manager import (
 
 PAIR_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 ROLES = ("worker", "peer")
+PROVIDERS = ("claude", "codex")
 ARTIFACT_KINDS = {"worker": "worker-handoff", "peer": "peer-response"}
 DECISIONS = {"accept", "revise", "reject", "fork", "skip-peer"}
 
@@ -1089,6 +1090,80 @@ def command_codex_session(_: argparse.Namespace) -> None:
     _atomic_json_write(path, sessions)
 
 
+def solo_runtime_socket(state_home: Path, repo: Path, provider: str, name: str) -> Path:
+    return make_runtime_socket(state_home, repo, name, "solo", discriminator=f"solo:{provider}:{name}")
+
+
+@dataclass(frozen=True)
+class SoloSession:
+    provider: str
+    name: str
+    state: str  # when it was listed: running, exited or new
+
+
+def solo_sessions(state_home: Path, repo: Path, name: str | None) -> list[SoloSession]:
+    """List what `solo` can mean in this directory when no provider is given.
+
+    These are the running sessions, else the conversations that can be resumed,
+    else a new session of either provider. A name limits all three.
+    """
+
+    path = state_home / "solo" / "native-sessions.json"
+    bindings = read_json_object(path, "native session bindings") if path.is_file() else {}
+    # A new Codex conversation is recorded only with its first message, so the
+    # usual names are looked up even without a record.
+    recorded: dict[tuple[str, str], Any] = {(provider, name or "default"): None for provider in PROVIDERS}
+    here = f"{repo}::"
+    for key, binding in bindings.items():
+        if key.startswith(here) and isinstance(binding, dict):
+            provider, _, slot = key[len(here):].partition("::")
+            if provider in PROVIDERS and slot and name in (None, slot):
+                recorded[provider, slot] = binding.get("native_session_id")
+
+    def resumable(provider: str, native_id: Any) -> bool:
+        exists = claude_transcript_exists if provider == "claude" else codex_rollout_exists
+        return isinstance(native_id, str) and bool(native_id) and exists(native_id)
+
+    slots = sorted(recorded, key=lambda slot: (PROVIDERS.index(slot[0]), slot[1] != "default", slot[1]))
+    running = [
+        slot for slot in slots if runtime_state(str(solo_runtime_socket(state_home, repo, *slot))) == "running"
+    ]
+    if running:
+        return [SoloSession(*slot, "running") for slot in running]
+    exited = [slot for slot in slots if resumable(slot[0], recorded[slot])]
+    if exited:
+        return [SoloSession(*slot, "exited") for slot in exited]
+    return [SoloSession(provider, name or "default", "new") for provider in PROVIDERS]
+
+
+def choose_solo_session(repo: Path, sessions: list[SoloSession]) -> SoloSession:
+    """Return the only session there is, or let the user at the terminal decide."""
+
+    if len(sessions) == 1:
+        return sessions[0]
+    new = sessions[0].state == "new"
+    if not can_pick():
+        found = "no solo session" if new else "several solo sessions"
+        raise SessionManagerError(f"{found} in {repo}; name the agent: solo claude|codex [--name NAME]")
+    width = max(len("name"), *(len(session.name) for session in sessions))
+
+    def lines(selected_row: int, _: str) -> list[str]:
+        return [f"{'#':>3}  {'agent':<6}  {'name':<{width}}  state"] + [
+            paint(
+                f"{index + 1:>3}  {session.provider:<6}  {session.name:<{width}}  {session.state}",
+                GREEN if session.state == "running" else None,
+                selected=index == selected_row,
+            )
+            for index, session in enumerate(sessions)
+        ]
+
+    print(f"no solo session in {repo.name}; choose an agent to start" if new else f"solo in {repo.name}")
+    choice = pick(lines, [["agent"]] * len(sessions), "↑↓/number   Enter open   q quit")
+    if choice is None:
+        raise SystemExit(0)
+    return sessions[choice[0]]
+
+
 def command_solo(args: argparse.Namespace) -> None:
     # Solo follows the exact working directory, not the Git root or an inherited
     # AGENTS_OWL_REPO from a worker/peer session. An explicit --repo still wins.
@@ -1096,30 +1171,33 @@ def command_solo(args: argparse.Namespace) -> None:
     if not repo.is_dir():
         raise SessionManagerError(f"working directory does not exist: {repo}")
     state_home = resolve_state_home(args.state_home)
-    name = args.name.strip()
-    if not name:
+    name = None if args.name is None else args.name.strip()
+    if name == "":
         raise SessionManagerError("solo session name must not be empty")
-    runtime_socket = make_runtime_socket(
-        state_home, repo, name, "solo", discriminator=f"solo:{args.provider}:{name}"
-    )
+    provider = args.provider
+    if provider is None:
+        chosen = choose_solo_session(repo, solo_sessions(state_home, repo, name))
+        provider, name = chosen.provider, chosen.name
+    name = name or "default"
+    runtime_socket = solo_runtime_socket(state_home, repo, provider, name)
     if runtime_state(str(runtime_socket)) == "running":
-        print(f"attaching solo {args.provider} ({name}) in {repo}", flush=True)
-        if args.provider == "codex":
+        print(f"attaching solo {provider} ({name}) in {repo}", flush=True)
+        if provider == "codex":
             print("Full transcript: press Ctrl+T after attach; press q to return.", flush=True)
         attach_runtime(str(runtime_socket))
         return
     # Same directory + provider + name means the same native conversation.
     bindings = state_home / "solo" / "native-sessions.json"
-    key = f"{repo}::{args.provider}::{name}"
-    extra, _, resumed = native_session_args(bindings, key, f"solo {name}", args.provider, fresh=args.fresh)
-    print(f"{'resuming' if resumed else 'starting'} solo {args.provider} ({name}) in {repo}", flush=True)
+    key = f"{repo}::{provider}::{name}"
+    extra, _, resumed = native_session_args(bindings, key, f"solo {name}", provider, fresh=args.fresh)
+    print(f"{'resuming' if resumed else 'starting'} solo {provider} ({name}) in {repo}", flush=True)
     print("Ctrl+\\ to detach; repeat this command to reconnect.", flush=True)
     # Do not inherit managed-session hooks/roles or collaboration context. The
     # normal provider executable handles its own settings and project rules.
     inherited_context = tuple(key for key in os.environ if key.startswith("AGENTS_OWL_"))
     launch_runtime(
-        runtime_socket, repo, [args.provider, *extra],
-        {"PWD": str(repo), **(codex_binding_environment(bindings, key) if args.provider == "codex" else {})},
+        runtime_socket, repo, [provider, *extra],
+        {"PWD": str(repo), **(codex_binding_environment(bindings, key) if provider == "codex" else {})},
         remove_environment=inherited_context,
     )
 
@@ -1393,8 +1471,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command_name")
 
     solo = sub.add_parser("solo", help="start or reconnect an independent agent in the current directory")
-    solo.add_argument("provider", choices=("claude", "codex"))
-    solo.add_argument("--name", default="default", help="independent task slot; defaults to default")
+    solo.add_argument(
+        "provider", nargs="?", choices=PROVIDERS,
+        help="defaults to the session of this directory; asks if there are several or none",
+    )
+    solo.add_argument("--name", help="independent task slot; defaults to default")
     solo.add_argument(
         "--fresh",
         action="store_true",

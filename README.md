@@ -1,14 +1,62 @@
 # AgentsOwl
 
-AgentsOwl 是面向研究、独立认知与知识迭代的跨厂商 AI 协作工具。我们以 Pair
-为基本研究单元，让两个 Agent 围绕同一问题独立判断，让 Human 根据证据和
-关键分歧作出裁决。目标是**以最小的协作成本，获得最大的独立认知收益**。
+**面向独立认知与知识迭代的跨厂商 AI 半自动化协作工具。**
 
-**当前 CLI** 支持 Codex 与 Claude Code 组成固定的 Worker / Peer
-配对，初始化时可选任一方担任 Worker。双方能力对等，默认由 Worker 主做、Peer 独立评估；
-任一方都可以请对方研究或审查代码。还可以把一份材料发给另一个 Pair 评估。发送都走
-客户端自己的消息通道。单 Agent 任务可直接用 Solo。工具用透明的 `dtach` PTY
-保护原生会话，沿用 provider 的 session ID，不复制 transcript。
+让 Claude Code 和 Codex 围绕同一个问题各自判断，通过消息队列交换材料、质疑和证据，再由你
+根据证据和关键分歧作出裁决。目标是**以最小的协作成本，获得最大的独立认知收益**。
+
+- **独立认知**：两个 Agent 来自不同厂商，各有自己的上下文。分歧用来发现盲点，共识也不等于批准。
+- **知识迭代**：每次交换的材料都会归档。证据、反例和未决分歧可以带进下一轮，也可以交给另一个
+  Pair 检验。
+- **消息队列**：说一句“发给 peer”，材料就进入对方客户端的消息队列，不用在两个终端之间复制粘贴。
+- **半自动**：整理、投递和评估由 Agent 完成；发给谁、谁能改项目、采纳什么，由你决定。
+- **断线保护**：SSH 断开后任务继续运行，重新连接即可接回原来的会话。
+
+只需要一个 Agent 时，在当前目录运行 `ff solo` 即可，不需要配对。
+
+## 通过消息队列协作
+
+一个 Pair 由一个 Claude 会话和一个 Codex 会话组成。默认由 Worker 主做、Peer 独立评估，
+双方能力对等，初始化时可选任一方担任 Worker。装好 [skill](docs/SKILLS.md) 后，用日常说法就能
+走完一轮：
+
+1. **你**对 Worker 说：“把这个方案发给 peer，独立判断还有哪些解释。”
+2. **Worker** 把问题、范围和证据写成一份材料，归档后投进 Peer 的消息队列。
+3. **Peer** 处理这条消息：只读核对证据，写出自己的结论、反例和仍不确定的地方。
+4. **你**看过答复后对 Peer 说：“发回给 worker。”
+5. **Worker** 独立核实这份答复，在你原来的授权范围内修复问题，或说明为什么不同意。
+
+话题也可以由 Peer 发起，或者交给另一个 Pair，它可以属于别的项目。下表中的 `ff` 是 `agents-owl` 的别名：
+
+| 目的 | 在会话里这样说 | 对应的命令 |
+| --- | --- | --- |
+| 请 Peer 独立研究 | “发给 peer 独立判断” | `ff send-peer PAIR` |
+| 请 Peer 审查代码 | “把本轮改动发给 peer 做代码审查” | `ff send-peer PAIR --code-review` |
+| Peer 答复或发起话题 | “发给 worker” | `ff send-back PAIR` |
+| 交给另一个 Pair | “把这个接口变更告诉 builder” | `ff send builder --file FILE` |
+
+### 半自动：哪些交给 Agent，哪些留给你
+
+| Agent 和工具完成 | 你决定 |
+| --- | --- |
+| 整理材料，归档并投递 | 要不要发，发给谁 |
+| 读取消息，独立核对和评估 | 谁可以修改项目 |
+| 记录每次发送的材料、对象和结果 | 采纳哪一方、保留分歧，或者都不采纳 |
+
+你点一次头，只发送一次。消息模板和 skill 要求收件方只读评估、不自动回信，避免两个 Agent 自己来回
+讨论下去。这是对 Agent 的约定，不是权限隔离。
+
+### 消息怎么排队
+
+消息走客户端自己的通道，不向终端输入文字，因此不会动到你没写完的草稿或权限确认框。
+
+| 收件会话 | Codex（`codex queue`） | Claude（会话的消息 socket） |
+| --- | --- | --- |
+| 正忙 | 排队，当前这轮结束后处理 | 排队，稍后处理 |
+| 没有运行 | 队列保留消息，恢复会话后处理 | 没有离线队列：不发送，材料留在原处 |
+
+每次发送最多投递一次，结果是“已提交”“确定没有发出”或“无法确认”之一。无法确认时不自动重发，
+免得同一件事被做两遍。细节和故障排查见[发送交接与消息](docs/SEND_PEER.md)。
 
 **长期方向** 包括多种研究分工、按需隔离上下文、跨 Pair 协作拓扑和更完整的异步
 Mailbox。这些能力仍待探索，目前没有上下游登记、信件列表或自动往返。[AgentsOwl 宪法](docs/CONSTITUTION.md) 阐明了
@@ -79,12 +127,12 @@ ff                 # 当前项目的全部 pair，一行一个：方向键选择
 ff i               # 只列 worker
 ff r               # 只列 peer，进入时显示最近上下文
 ff -n              # 同 ff，但会话完成后不在标签标题前加 🍎
-ff solo claude     # 当前目录的独立 Claude；不需要 pair
-ff solo codex      # 当前目录的独立 Codex
+ff solo            # 当前目录的独立会话，不需要 pair；有多个时让你选
+ff solo codex      # 指定用 Codex；也可以写 claude
 ```
 
-轻量任务直接使用 `ff solo claude` 或 `ff solo codex`。它以当前目录（不是
-Git 根目录）为工作环境，不读取 `.agents-owl.json`、不注入 worker/peer
+轻量任务直接使用 `ff solo`：接回当前目录的独立会话，第一次使用时选择 Claude 或 Codex。它以
+当前目录（不是 Git 根目录）为工作环境，不读取 `.agents-owl.json`、不注入 worker/peer
 模板，也不出现在 `ff` 的会话列表中。agent 仍读取其自身的全局
 设置和当前项目适用的规则；solo 不会禁用这些规则。
 
@@ -178,7 +226,7 @@ agents-owl decision my-project skip-peer --note 'Low-risk local change; project 
 agents-owl sessions [--provider codex|claude] [--role worker|peer] [--global] [--no-select]
 agents-owl i [--provider codex|claude] [--global] [--no-select]
 agents-owl r [--provider codex|claude] [--global] [--no-select]
-agents-owl solo claude|codex [--name NAME] [--fresh]
+agents-owl solo [claude|codex] [--name NAME] [--fresh]
 agents-owl status [PAIR]
 agents-owl init PAIR [--codex-worker]
 agents-owl session PAIR worker|peer [--codex-worker] [--fresh]
